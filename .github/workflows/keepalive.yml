@@ -18,9 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Ask the database a question
+        env:
+          url: ${{ vars.SUPABASE_URL }}
+          key: ${{ vars.SUPABASE_KEY }}
         run: |
-          url=$(sed -n "s/^export const SUPABASE_URL = '\(.*\)';$/\1/p" config.js)
-          key=$(sed -n "s/^export const SUPABASE_KEY = '\(.*\)';$/\1/p" config.js)
-          test -n "$url" || { echo "config.js has no Supabase URL; nothing to do"; exit 0; }
+          # Same source as the deploy: repository variables, or config.js when those are not set.
+          test -n "$url" || url=$(sed -n "s/^export const SUPABASE_URL = '\(.*\)';$/\1/p" config.js)
+          test -n "$key" || key=$(sed -n "s/^export const SUPABASE_KEY = '\(.*\)';$/\1/p" config.js)
+          test -n "$url" || { echo "No Supabase URL configured; nothing to do"; exit 0; }
           curl --fail --silent --show-error --max-time 30 -X POST "$url/rest/v1/rpc/tex_signup_info" \
             -H "apikey: $key" -H "Content-Type: application/json" -d '{}'

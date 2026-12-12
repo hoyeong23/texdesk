@@ -222,7 +222,7 @@ const STRINGS = {
   how3Title: ['멤버 초대', 'Invite members'],
   how3Text: ['프로젝트마다 멤버를 초대해 함께 편집합니다. 초대받지 않은 사람은 볼 수 없습니다.', 'Invite members to each project and edit together. Nobody else can see it.'],
   notConfiguredTitle: ['서버가 아직 연결되지 않았습니다', 'The server is not connected yet'],
-  notConfiguredText: ['config.js에 Supabase 프로젝트 주소와 공개 키를 넣어야 합니다.', 'Put the Supabase project URL and publishable key in config.js.'],
+  notConfiguredText: ['GitHub 저장소의 Settings → Secrets and variables → Actions → Variables에 SUPABASE_URL과 SUPABASE_KEY를 넣고 다시 배포하세요. (로컬에서는 config.js에 넣어도 됩니다.)', 'Set the repository variables SUPABASE_URL and SUPABASE_KEY (Settings → Secrets and variables → Actions → Variables) and deploy again. (Locally you can put them in config.js instead.)'],
 
   projectsTitle: ['내 프로젝트', 'Your projects'],
   loadingProjects: ['프로젝트 목록을 불러오는 중…', 'Loading projects…'],
