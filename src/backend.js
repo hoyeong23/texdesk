@@ -50,6 +50,8 @@ function toError(error) {
   if (/failed to fetch|networkerror|load failed|network request failed/i.test(message) || (error && error.name === 'AuthRetryableFetchError')) {
     return new BackendError('offline', message, { offline: true });
   }
+  // A function the database does not have yet (supabase/live.sql not run): its name is in the message, so test this first.
+  if (error && (error.code === 'PGRST202' || error.code === '42883')) return new BackendError(error.code, message);
   const own = /tex_[a-z_]+/.exec(message);
   if (own) return new BackendError(own[0], message);
   if (error && (error.code === 'PGRST301' || error.code === 'PGRST303' || error.status === 401)) return new BackendError('tex_not_signed_in', message);
@@ -139,6 +141,20 @@ export const inviteMember = (id, email, role) => rpc('tex_invite', { p_project: 
 export const removeMember = (id, userId) => rpc('tex_remove_member', { p_project: id, p_user: userId });
 export const projectHistory = (id) => rpc('tex_history', { p_project: id, p_limit: 200 });
 export const historyItem = (id) => rpc('tex_history_item', { p_id: id });
+
+// Comments and presence come from supabase/live.sql, which a database set up earlier may not have yet.
+export const isMissingFunction = (error) => !!error && ['PGRST202', '42883'].includes(error.code);
+export const pulse = (id, path, anchor, head) => rpc('tex_pulse', { p_project: id, p_path: path, p_anchor: anchor, p_head: head });
+export const leaveProject = (id) => rpc('tex_leave', { p_project: id });
+export const listComments = (id) => rpc('tex_comments', { p_project: id });
+export const addComment = (id, { path, pos, quote, prefix, suffix, body, parent = null }) => rpc('tex_add_comment', {
+  p_project: id, p_path: path, p_pos: pos, p_quote: quote, p_prefix: prefix, p_suffix: suffix, p_body: body, p_parent: parent,
+});
+export const resolveComment = (commentId, resolved) => rpc('tex_resolve_comment', { p_id: commentId, p_resolved: resolved });
+export const deleteComment = (commentId) => rpc('tex_delete_comment', { p_id: commentId });
+export const anchorComment = (commentId, { pos, quote, prefix, suffix }) => rpc('tex_anchor_comment', {
+  p_id: commentId, p_pos: pos, p_quote: quote, p_prefix: prefix, p_suffix: suffix,
+});
 
 export async function deleteProject(id) {
   // Figures live in Storage; remove them first, while this account is still the owner.

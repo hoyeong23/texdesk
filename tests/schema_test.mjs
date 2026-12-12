@@ -1,4 +1,4 @@
-// Checks the database rules in supabase/schema.sql through the real Supabase client library.
+// Checks the database rules in supabase/schema.sql and live.sql through the real Supabase client library.
 //
 //   node tests/mock_supabase.mjs 8176 &     then     node tests/schema_test.mjs http://localhost:8176
 //
@@ -115,11 +115,55 @@ let down = await bucket(carol).download(`${project}/${sha(2)}`);
 check('viewer downloads the figure', !down.error && (await down.data.arrayBuffer()).byteLength === 7, down.error && down.error.message);
 check('non-member cannot download', !!(await bucket(dave).download(`${project}/${sha(2)}`)).error);
 
+// --- comments (supabase/live.sql)
+const anchor = { p_path: 'notes.tex', p_pos: 0, p_quote: 'hi', p_prefix: '', p_suffix: '' };
+r = await rpc(carol, 'tex_add_comment', { p_project: project, ...anchor, p_body: 'Is this right?' });
+check('viewer adds a comment', typeof r.data === 'string', r.error);
+const comment = r.data;
+check('non-member cannot comment', (await rpc(dave, 'tex_add_comment', { p_project: project, ...anchor, p_body: 'x' })).error === 'tex_not_member');
+check('empty comment is refused', (await rpc(bob, 'tex_add_comment', { p_project: project, ...anchor, p_body: '   ' })).error === 'tex_bad_comment');
+r = await rpc(bob, 'tex_add_comment', { p_project: project, p_path: '', p_pos: 0, p_quote: '', p_prefix: '', p_suffix: '', p_body: 'Yes.', p_parent: comment });
+check('editor replies', typeof r.data === 'string', r.error);
+const reply = r.data;
+check('a reply to a reply is refused', (await rpc(bob, 'tex_add_comment', { p_project: project, ...anchor, p_body: 'x', p_parent: reply })).error === 'tex_comment_gone');
+let listed = (await rpc(alice, 'tex_comments', { p_project: project })).data;
+check('comments are listed with authors', listed.items.length === 2 && listed.items[0].author === 'Carol' && listed.items[0].quote === 'hi' && listed.items[1].parent === comment && listed.items[1].path === 'notes.tex' && listed.rev === 2, JSON.stringify(listed));
+check('non-member cannot list comments', (await rpc(dave, 'tex_comments', { p_project: project })).error === 'tex_not_member');
+const carol2 = (await rpc(bob, 'tex_add_comment', { p_project: project, ...anchor, p_body: 'Bob\'s own' })).data;
+check('viewer cannot resolve somebody else\'s comment', (await rpc(carol, 'tex_resolve_comment', { p_id: carol2, p_resolved: true })).error === 'tex_read_only');
+check('viewer cannot move a comment', (await rpc(carol, 'tex_anchor_comment', { p_id: comment, p_pos: 3, p_quote: 'x', p_prefix: '', p_suffix: '' })).error === 'tex_read_only');
+check('non-member cannot resolve', (await rpc(dave, 'tex_resolve_comment', { p_id: comment, p_resolved: true })).error === 'tex_not_member');
+check('editor resolves', !(await rpc(bob, 'tex_resolve_comment', { p_id: comment, p_resolved: true })).error);
+listed = (await rpc(carol, 'tex_comments', { p_project: project })).data;
+check('resolved comment shows who resolved it', listed.items.find((c) => c.id === comment).resolved_by === 'Bob' && !!listed.items.find((c) => c.id === comment).resolved_at);
+check('author reopens their own comment', !(await rpc(carol, 'tex_resolve_comment', { p_id: comment, p_resolved: false })).error && (await rpc(carol, 'tex_comments', { p_project: project })).data.items.find((c) => c.id === comment).resolved_at === null);
+check('editor stores the new wording', !(await rpc(bob, 'tex_anchor_comment', { p_id: comment, p_pos: 1, p_quote: 'hi there', p_prefix: 'a', p_suffix: 'b' })).error && (await rpc(alice, 'tex_comments', { p_project: project })).data.items.find((c) => c.id === comment).quote === 'hi there');
+check('editor cannot delete somebody else\'s comment', (await rpc(bob, 'tex_delete_comment', { p_id: comment })).error === 'tex_not_yours');
+check('non-member cannot delete', (await rpc(dave, 'tex_delete_comment', { p_id: comment })).error === 'tex_not_member');
+check('author deletes their reply', !(await rpc(bob, 'tex_delete_comment', { p_id: reply })).error);
+await rpc(bob, 'tex_add_comment', { p_project: project, p_path: '', p_pos: 0, p_quote: '', p_prefix: '', p_suffix: '', p_body: 'again', p_parent: comment });
+check('owner deletes a comment and its replies go too', !(await rpc(alice, 'tex_delete_comment', { p_id: comment })).error && (await rpc(alice, 'tex_comments', { p_project: project })).data.items.length === 1);
+check('tables are closed to direct access (comments)', !!(await alice.from('tex_comments').select('*')).error);
+
+// --- who is here (supabase/live.sql)
+r = await rpc(alice, 'tex_pulse', { p_project: project, p_path: 'notes.tex', p_anchor: 1, p_head: 2 });
+check('first pulse sees nobody else', r.data && r.data.peers.length === 0 && typeof r.data.comments === 'number', r.error || JSON.stringify(r.data));
+r = await rpc(carol, 'tex_pulse', { p_project: project, p_path: 'fig/a.png', p_anchor: null, p_head: null });
+check('viewer sees the owner and where they are', r.data && r.data.peers.length === 1 && r.data.peers[0].name === 'Alice' && r.data.peers[0].path === 'notes.tex' && r.data.peers[0].head === 2, r.error || JSON.stringify(r.data));
+r = await rpc(alice, 'tex_pulse', { p_project: project, p_path: 'notes.tex', p_anchor: 0, p_head: 0 });
+check('owner sees the viewer', r.data.peers.length === 1 && r.data.peers[0].name === 'Carol' && r.data.peers[0].path === 'fig/a.png' && r.data.peers[0].head === null);
+check('non-member cannot pulse', (await rpc(dave, 'tex_pulse', { p_project: project })).error === 'tex_not_member');
+check('anonymous caller cannot pulse', !!(await rpc(anon, 'tex_pulse', { p_project: project })).error);
+await rpc(carol, 'tex_leave', { p_project: project });
+check('after leaving the editor nobody is shown', (await rpc(alice, 'tex_pulse', { p_project: project })).data.peers.length === 0);
+await rpc(carol, 'tex_pulse', { p_project: project, p_path: 'notes.tex' });
+
 // --- membership changes
 check('editor cannot remove others', (await rpc(bob, 'tex_remove_member', { p_project: project, p_user: (await rpc(carol, 'tex_me')).data.id })).error === 'tex_owner_only');
 check('owner cannot leave', (await rpc(alice, 'tex_remove_member', { p_project: project, p_user: (await rpc(alice, 'tex_me')).data.id })).error === 'tex_is_owner');
 check('member leaves', !(await rpc(carol, 'tex_remove_member', { p_project: project, p_user: (await rpc(carol, 'tex_me')).data.id })).error);
 check('after leaving there is no access', (await rpc(carol, 'tex_snapshot', { p_project: project })).error === 'tex_not_member');
+check('after leaving there are no comments or presence either', (await rpc(carol, 'tex_comments', { p_project: project })).error === 'tex_not_member' && (await rpc(carol, 'tex_pulse', { p_project: project })).error === 'tex_not_member');
 check('owner removes a member', !(await rpc(alice, 'tex_remove_member', { p_project: project, p_user: (await rpc(bob, 'tex_me')).data.id })).error);
 check('removed member cannot save', (await rpc(bob, 'tex_commit', { p_project: project, p_base: 3, p_changes: [{ path: 'x.tex', sha: sha(11), size: 1, content: 'x' }] })).error === 'tex_not_member');
 check('removed member cannot download', !!(await bucket(bob).download(`${project}/${sha(2)}`)).error);

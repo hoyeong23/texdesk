@@ -2,7 +2,7 @@
 //
 //   node tests/mock_supabase.mjs [port]        (default 8175; needs `npm install` in build/)
 //
-// It runs the real supabase/schema.sql in an in-memory Postgres (PGlite) and answers the handful of
+// It runs the real supabase/schema.sql and live.sql in an in-memory Postgres (PGlite) and answers the handful of
 // Supabase HTTP endpoints the app uses: sign-up / sign-in, rpc calls and Storage objects. Calls are
 // made as the `authenticated` role with the caller's user id, so the SQL permission checks and the
 // Storage policies are exercised for real. Everything is lost when the process stops.
@@ -20,6 +20,9 @@ const { PGlite } = await import(pathToFileURL(require.resolve('@electric-sql/pgl
 
 const PORT = Number(process.argv[2] || 8175);
 const SCHEMA = readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
+const LIVE = readFileSync(new URL('../supabase/live.sql', import.meta.url), 'utf8');
+// MOCK_SKIP_LIVE=1 leaves live.sql out, to see how the editor behaves on a database that has not been updated yet.
+const WITH_LIVE = !process.env.MOCK_SKIP_LIVE;
 
 // The parts of a Supabase database that schema.sql expects to exist already.
 const PRELUDE = `
@@ -53,6 +56,7 @@ async function reset() {
   db = new PGlite();
   await db.exec(PRELUDE);
   await db.exec(SCHEMA);
+  if (WITH_LIVE) { await db.exec(LIVE); await db.exec(LIVE); } // twice: it has to be safe to run again
   objects = new Map();
   passwords = new Map();
   refreshTokens = new Map();

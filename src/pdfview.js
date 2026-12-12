@@ -6,17 +6,22 @@ import { clear, el } from './util.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('../lib/pdf.worker.min.mjs', import.meta.url).href;
 
-const ZOOM_STEPS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+// Zoom is a percentage of the printed size, as in other PDF viewers (100% = one point is 1/72 inch on screen).
+const ZOOM_STEPS = [25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400];
+const PX_PER_POINT = 96 / 72;
+const PADDING = 32; // .pdf-pages has 16px on every side
 
 export class PdfView {
-  constructor(container, { onZoom = () => {} } = {}) {
+  /** @param {{onZoom?: (percent: number, fit: 'width'|'height'|null) => void, fit?: 'width'|'height'|null, percent?: number}} options */
+  constructor(container, { onZoom = () => {}, fit = 'width', percent = 100 } = {}) {
     this.container = container;
     this.onZoom = onZoom;
     this.pagesEl = el('div', { class: 'pdf-pages' });
     container.append(this.pagesEl);
     this.doc = null;
     this.task = null;
-    this.zoom = 1; // 1 = fit width
+    this.fit = fit === 'height' ? 'height' : fit === null ? null : 'width'; // null: the fixed percentage below
+    this.percent = percent;
     this.pages = [];
     this.generation = 0;
     this.observer = new IntersectionObserver((entries) => this._onIntersect(entries), { root: container, rootMargin: '600px 0px' });
@@ -24,6 +29,7 @@ export class PdfView {
     this.resizeObserver.observe(container);
     this._layoutTimer = null;
     this._lastWidth = 0;
+    this._lastHeight = 0;
   }
 
   get hasDocument() { return !!this.doc; }
@@ -41,14 +47,23 @@ export class PdfView {
     if (oldTask) Promise.resolve(oldTask.destroy()).catch(() => {});
   }
 
-  setZoom(zoom) {
-    this.zoom = Math.min(3, Math.max(0.5, zoom));
-    this.onZoom(this.zoom);
+  /** A fixed size; the page no longer follows the width or height of the pane. */
+  setZoom(percent) {
+    this.fit = null;
+    this.percent = Math.min(400, Math.max(25, percent));
+    this.onZoom(this.percent, null);
     if (this.doc) this._layout(this._anchor());
   }
 
-  zoomIn() { this.setZoom(ZOOM_STEPS.find((z) => z > this.zoom + 0.001) || 3); }
-  zoomOut() { this.setZoom([...ZOOM_STEPS].reverse().find((z) => z < this.zoom - 0.001) || 0.5); }
+  /** 'width': a page is as wide as the pane. 'height': a whole page fits in the pane. Both follow the pane as it is resized. */
+  setFit(mode) {
+    this.fit = mode === 'height' ? 'height' : 'width';
+    if (this.doc) this._layout(this._anchor());
+    else this.onZoom(this.percent, this.fit);
+  }
+
+  zoomIn() { this.setZoom(ZOOM_STEPS.find((step) => step > this.percent + 0.5) || 400); }
+  zoomOut() { this.setZoom([...ZOOM_STEPS].reverse().find((step) => step < this.percent - 0.5) || 25); }
 
   /** Where the reader is: page index plus the fraction of that page above the top edge. */
   _anchor() {
@@ -64,7 +79,10 @@ export class PdfView {
 
   _scheduleLayout() {
     const width = this.container.clientWidth;
-    if (!this.doc || !width || Math.abs(width - this._lastWidth) < 4) return;
+    const height = this.container.clientHeight;
+    if (!this.doc || !width || !this.fit) return;
+    const changed = this.fit === 'height' ? Math.abs(height - this._lastHeight) >= 4 : Math.abs(width - this._lastWidth) >= 4;
+    if (!changed) return;
     clearTimeout(this._layoutTimer);
     this._layoutTimer = setTimeout(() => this._layout(this._anchor()), 150);
   }
@@ -75,11 +93,17 @@ export class PdfView {
     const width = this.container.clientWidth;
     if (!doc || !width) return;
     this._lastWidth = width;
+    this._lastHeight = this.container.clientHeight;
 
     const first = await doc.getPage(1);
     if (generation !== this.generation) return;
     const unit = first.getViewport({ scale: 1 });
-    const scale = ((width - 32) / unit.width) * this.zoom;
+    let scale = (this.percent / 100) * PX_PER_POINT;
+    if (this.fit === 'width') scale = (width - PADDING) / unit.width;
+    else if (this.fit === 'height') scale = Math.max(40, this._lastHeight - PADDING) / unit.height;
+    scale = Math.max(0.1, scale);
+    this.percent = (scale / PX_PER_POINT) * 100;
+    this.onZoom(this.percent, this.fit);
 
     for (const page of this.pages) {
       this.observer.unobserve(page.node);

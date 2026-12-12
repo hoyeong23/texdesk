@@ -1,7 +1,7 @@
-export { EditorState, Compartment, Transaction, EditorSelection, Annotation } from '@codemirror/state';
+export { EditorState, Compartment, Transaction, EditorSelection, Annotation, StateField, StateEffect } from '@codemirror/state';
 export {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
-  drawSelection, dropCursor, highlightSpecialChars, rectangularSelection, crosshairCursor,
+  drawSelection, dropCursor, highlightSpecialChars, rectangularSelection, crosshairCursor, Decoration, WidgetType,
 } from '@codemirror/view';
 export { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment } from '@codemirror/commands';
 export {

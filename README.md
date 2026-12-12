@@ -6,6 +6,8 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 - **회원과 프로젝트** — 이메일과 비밀번호로 가입하고, 자기 프로젝트를 만들고, 다른 회원을 초대합니다. 초대받지 않은 사람은 볼 수 없습니다.
 - **함께 편집** — 입력을 멈추면 바로 저장되고, 다른 멤버의 수정은 몇 초 안에 화면에 반영됩니다. 서로 다른 줄의 수정은 자동으로 합쳐집니다.
 - **변경 기록** — 파일별 이전 버전을 보고 되돌릴 수 있습니다.
+- **메모** — 글자를 선택해 메모를 남기고, 답글을 달고, 해결됨으로 표시합니다.
+- **접속자 표시** — 지금 같은 프로젝트를 보고 있는 멤버와 그 사람의 커서 위치가 보입니다.
 
 ## 쓰는 법
 
@@ -23,6 +25,14 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 - 편집 화면의 **공유** 버튼에서 다른 회원의 이메일을 넣어 초대합니다. 권한은 "편집 가능"과 "읽기 전용" 두 가지입니다.
 - 초대, 권한 변경, 내보내기, 프로젝트 삭제는 프로젝트 주인만 할 수 있습니다. 멤버는 스스로 나갈 수 있습니다.
 
+### 메모와 접속자
+
+- 편집기에서 글자를 선택하면 옆에 **메모 남기기** 버튼이 뜹니다(`Ctrl+Alt+M`). 메모가 달린 글자는 노란색으로 표시되고, 누르면 메모와 답글이 보입니다.
+- 위쪽 **메모** 버튼은 프로젝트의 모든 메모를 파일별로 보여 줍니다. 항목을 누르면 그 위치로 이동합니다.
+- 메모는 읽기 전용 멤버도 남길 수 있습니다. 해결 표시는 작성자와 편집 가능한 멤버가, 삭제는 작성자와 프로젝트 주인이 할 수 있습니다.
+- 메모는 선택한 글자를 기억해 두었다가 그 글자를 찾아 표시합니다. 메모가 달린 글자를 편집기에서 고치면 메모도 따라갑니다. 글자를 통째로 지우면 메모는 목록에만 "원문이 바뀜"으로 남습니다.
+- 다른 멤버가 같은 프로젝트를 열고 있으면 위쪽에 이름 첫 글자가 든 동그라미가 뜨고, 편집기에는 그 사람의 커서와 선택 영역이 색으로 표시됩니다. 동그라미를 누르면 그 사람이 보고 있는 곳으로 이동합니다. 위치는 2~3초마다 갱신됩니다.
+
 ### 단축키
 
 | 동작 | 방법 |
@@ -31,6 +41,8 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 | 저장 + 컴파일 | `Ctrl+S` (자동 저장이 켜져 있으면 저장은 알아서 됩니다) |
 | 굵게 / 기울임 | `Ctrl+B` / `Ctrl+I` |
 | 찾기 / 바꾸기 | `Ctrl+F` |
+| 메모 남기기 | 글자 선택 후 `Ctrl+Alt+M` |
+| PDF 크기 | 미리보기 위쪽의 ↔(너비 맞춤) · ↕(높이 맞춤) · 돋보기, 또는 배율 글자를 눌러 선택 |
 | 자동완성 | `\` 입력, `\cite{` · `\ref{` · `\includegraphics{` 안에서는 프로젝트의 키·라벨·파일 |
 | 그림 올리기 | 파일 목록에 끌어다 놓기 또는 올리기 버튼 |
 | 컴파일러 선택 | 컴파일 버튼 옆 ▾, 또는 메인 파일 첫머리에 `% !TEX program = xelatex` |
@@ -51,7 +63,7 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 ## 직접 설치하기
 
 1. [Supabase](https://supabase.com)에서 프로젝트를 만듭니다.
-2. SQL Editor에 [`supabase/schema.sql`](supabase/schema.sql) 전체를 붙여 넣고 실행합니다.
+2. SQL Editor에 [`supabase/schema.sql`](supabase/schema.sql) 전체를 붙여 넣고 실행한 뒤, [`supabase/live.sql`](supabase/live.sql)(메모와 접속자 표시)도 같은 방법으로 실행합니다. 둘 다 다시 실행해도 안전합니다.
 3. Authentication → Sign In / Providers → User Signups에서 **Confirm email**을 끕니다.
 4. [`config.js`](config.js)에 Project URL과 publishable(anon) 키를 넣습니다. 둘 다 공개되어도 되는 값입니다. `service_role`(secret) 키는 절대 넣지 마세요.
 5. 이 저장소를 GitHub에 올리고 Settings → Pages → Source를 **GitHub Actions**로 바꾸면 `main` 브랜치에 push할 때마다 배포됩니다. TeX 엔진(약 520 MB 압축 파일)은 git에 넣지 않고 배포 워크플로가 내려받습니다.
@@ -75,7 +87,7 @@ python -m http.server 8173
 
 ```sh
 cd build && npm install && cd ..
-node tests/mock_supabase.mjs 8175                  # schema.sql을 메모리 안의 Postgres에서 그대로 실행합니다
+node tests/mock_supabase.mjs 8175                  # schema.sql과 live.sql을 메모리 안의 Postgres에서 그대로 실행합니다
 node tests/schema_test.mjs http://localhost:8175   # 권한 규칙 검사 (가짜 서버 전용, 데이터를 지우고 시작합니다)
 ```
 
@@ -89,10 +101,12 @@ node tests/schema_test.mjs http://localhost:8175   # 권한 규칙 검사 (가�
 index.html, css/        화면
 config.js               Supabase 프로젝트 주소와 공개 키
 supabase/schema.sql     데이터베이스 표, 권한 검사 함수, 그림 저장소 규칙
+supabase/live.sql       메모와 접속자 위치 (schema.sql 다음에 실행)
 src/main.js             라우팅, 로그인·회원가입, 프로젝트 목록
 src/workspace.js        편집 화면 (파일 트리, 미리보기, 공유·기록·설정 대화상자)
 src/project.js          파일 상태와 동기화 (받기 · diff3 병합 · 저장)
-src/backend.js          Supabase 호출 (계정, 프로젝트, 멤버, 파일, 기록)
+src/backend.js          Supabase 호출 (계정, 프로젝트, 멤버, 파일, 기록, 메모)
+src/live.js             메모와 접속자 표시
 src/account.js          계정 대화상자, 오류 문구
 src/compiler.js         TeX 엔진 호출, 로그 해석
 src/editor.js           CodeMirror 6 편집기, LaTeX 자동완성

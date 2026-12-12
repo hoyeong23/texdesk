@@ -6,6 +6,7 @@ import { Editor } from './editor.js';
 import { openAccount } from './account.js';
 import { downloadObject, historyItem, inviteMember, projectHistory, projectInfo, removeMember } from './backend.js';
 import { getLanguage, setLanguage, t } from './i18n.js';
+import { createLive } from './live.js';
 import { PdfView } from './pdfview.js';
 import { applyTheme } from './theme.js';
 import { confirmDialog, modal, popupMenu, promptDialog, toast } from './ui.js';
@@ -39,6 +40,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   let objectUrl = null;
   const collapsed = new Set(projectPrefs.collapsed || []);
   const readOnly = !project.local && !project.canWrite;
+  let live = null; // comments and co-authors' cursors; not in the browser-only demo
 
   project.autosave = () => pref('autosave', true);
 
@@ -73,6 +75,9 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   const compileButton = el('button', { class: 'btn btn-primary compile-btn', type: 'button', title: `${t('compile')} (Ctrl+Enter)`, onclick: () => compile() }, icon(ICONS.play, 13), compileLabel);
   const compileMenuButton = el('button', { class: 'btn btn-primary compile-more', type: 'button', 'aria-label': t('compileOptions'), onclick: () => openCompileMenu() }, icon('M6 9l6 6 6-6', 14));
 
+  const peersEl = el('div', { class: 'peers', hidden: true, role: 'group', 'aria-label': t('peersHere') });
+  const commentCount = el('span', { class: 'btn-count', hidden: true });
+
   const topbar = el('header', { class: 'topbar' },
     el('div', { class: 'topbar-left' },
       el('button', { class: 'brand', type: 'button', title: t('allProjects'), onclick: onHome }, el('span', { class: 'brand-mark' }, 'TeX'), el('span', { class: 'brand-name' }, 'Desk')),
@@ -82,8 +87,10 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
           : el('span', { class: 'project-repo' }, project.name)),
       statusPill),
     el('div', { class: 'topbar-right' },
+      peersEl,
       el('div', { class: 'btn-group' }, compileButton, compileMenuButton),
       project.local ? null : el('button', { class: 'btn', type: 'button', onclick: () => openShare() }, icon(ICONS.users, 15), el('span', { class: 'btn-text' }, t('share'))),
+      project.local ? null : el('button', { class: 'btn', type: 'button', title: `${t('comments')} (Ctrl+Alt+M: ${t('addComment')})`, onclick: () => { if (live) live.openList(); } }, icon(ICONS.comment, 15), el('span', { class: 'btn-text' }, t('comments')), commentCount),
       project.local ? null : el('button', { class: 'btn', type: 'button', onclick: () => openHistory() }, icon(ICONS.history, 15), el('span', { class: 'btn-text' }, t('history'))),
       el('button', { class: 'btn', type: 'button', onclick: (event) => openDownloadMenu(event.currentTarget) }, icon(ICONS.download, 15), el('span', { class: 'btn-text' }, t('download'))),
       el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('settings'), title: t('settings'), onclick: () => openSettings() }, icon(ICONS.settings, 17))));
@@ -109,7 +116,9 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   const pdfTab = el('button', { class: 'tab active', type: 'button', role: 'tab', onclick: () => showPreviewTab('pdf') }, 'PDF');
   const logCount = el('span', { class: 'tab-count', hidden: true });
   const logTab = el('button', { class: 'tab', type: 'button', role: 'tab', onclick: () => showPreviewTab('log') }, t('log'), logCount);
-  const zoomLabel = el('span', { class: 'zoom-label' }, '100%');
+  const zoomLabel = el('button', { class: 'zoom-label', type: 'button', title: t('zoomMenu'), 'aria-label': t('zoomMenu'), onclick: () => openZoomMenu() }, t('fitWidth'));
+  const fitWidthButton = el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('fitWidth'), title: t('fitWidth'), onclick: () => pdf.setFit('width') }, icon(ICONS.fitWidth));
+  const fitHeightButton = el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('fitHeight'), title: t('fitHeight'), onclick: () => pdf.setFit('height') }, icon(ICONS.fitHeight));
   const pdfHost = el('div', { class: 'pdf-host' });
   const logHost = el('div', { class: 'log-host', hidden: true });
   const emptyPreview = el('div', { class: 'preview-empty' }, el('p', {}, t('previewEmpty')), el('p', { class: 'hint' }, 'Ctrl + Enter'));
@@ -120,7 +129,8 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       el('div', { class: 'pane-tools' },
         el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('zoomOut'), title: t('zoomOut'), onclick: () => pdf.zoomOut() }, icon(ICONS.zoomOut)),
         zoomLabel,
-        el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('zoomIn'), title: t('zoomIn'), onclick: () => pdf.zoomIn() }, icon(ICONS.zoomIn)))),
+        el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('zoomIn'), title: t('zoomIn'), onclick: () => pdf.zoomIn() }, icon(ICONS.zoomIn)),
+        fitWidthButton, fitHeightButton)),
     el('div', { class: 'preview-body' }, pdfHost, logHost, emptyPreview, stageBanner));
 
   const sidebarGutter = el('div', { class: 'gutter', role: 'separator', 'aria-orientation': 'vertical' });
@@ -131,19 +141,55 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   // ------------------------------------------------------------ components
 
   const editor = new Editor(editorHost, {
-    onChange: (path, text) => {
+    onChange: (path, text, info) => {
       project.setText(path, text);
       completionData = null;
       markDirtyRow(path);
+      if (live) live.onDocChanged(!!(info && info.remote));
       if (pref('autocompile', false)) autoCompile();
     },
+    onSelection: () => { if (live) live.onSelection(); },
+    onCommentClick: (id) => { if (live) live.openThread(id); },
+    onAddComment: () => { if (live) live.startNew(); },
     onSave: () => saveAndCompile(),
     onCompile: () => compile(),
     getProjectData: () => projectData(),
   });
   editor.setWrap(pref('wrap', true));
 
-  const pdf = new PdfView(pdfHost, { onZoom: (zoom) => { zoomLabel.textContent = `${Math.round(zoom * 100)}%`; } });
+  const pdf = new PdfView(pdfHost, {
+    fit: pref('pdfFit', 'width'), percent: pref('pdfPercent', 100),
+    onZoom: (percent, fit) => {
+      zoomLabel.textContent = fit === 'width' ? t('fitWidth') : fit === 'height' ? t('fitHeight') : `${Math.round(percent)}%`;
+      fitWidthButton.classList.toggle('active', fit === 'width');
+      fitHeightButton.classList.toggle('active', fit === 'height');
+      fitWidthButton.setAttribute('aria-pressed', String(fit === 'width'));
+      fitHeightButton.setAttribute('aria-pressed', String(fit === 'height'));
+      writeSetting('texdesk.pdfFit', fit);
+      if (!fit) writeSetting('texdesk.pdfPercent', Math.round(percent));
+    },
+  });
+  pdf.onZoom(pdf.percent, pdf.fit); // label and buttons for the remembered setting
+
+  function openZoomMenu() {
+    popupMenu(zoomLabel, [
+      { label: t('fitWidth'), checked: pdf.fit === 'width', run: () => pdf.setFit('width') },
+      { label: t('fitHeight'), checked: pdf.fit === 'height', run: () => pdf.setFit('height') },
+      'separator',
+      ...[50, 75, 100, 125, 150, 200, 300].map((percent) => ({
+        label: `${percent}%`, checked: !pdf.fit && Math.round(pdf.percent) === percent, run: () => pdf.setZoom(percent),
+      })),
+    ], { align: 'right' });
+  }
+
+  if (!project.local && user) {
+    live = createLive({
+      project, user, editor, treeEl, peersEl, countEl: commentCount, describeError,
+      textPath: () => { const file = currentPath ? project.get(currentPath) : null; return file && !file.binary ? currentPath : null; },
+      anyPath: () => currentPath,
+      openFile: (path) => openFile(path),
+    });
+  }
 
   if (!sharedCompiler) sharedCompiler = new Compiler();
   sharedCompiler.onStage = (stage) => showStage(stage);
@@ -263,6 +309,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     };
     renderDir(rootDir, '', 0);
     if (!treeEl.firstChild) treeEl.append(el('p', { class: 'tree-empty' }, t('noFiles')));
+    if (live) live.decorateTree();
   }
 
   function rowMenuButton(open) {
@@ -407,6 +454,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   // ------------------------------------------------------------ opening files
 
   function openFile(path) {
+    if (live) live.flushAnchors(); // before the editor lets go of the file that is open now
     const file = path ? project.get(path) : null;
     if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
     if (!file) {
@@ -416,6 +464,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       binaryView.hidden = false;
       clear(binaryView).append(el('p', { class: 'hint' }, t('noFileOpen')));
       renderTree();
+      if (live) live.onFileOpened();
       return;
     }
     currentPath = path;
@@ -443,6 +492,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       editor.showIssues(issues);
     }
     renderTree();
+    if (live) live.onFileOpened();
   }
 
   function projectData() {
@@ -830,6 +880,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
 
   return {
     destroy() {
+      if (live) live.destroy();
       autoCompile.cancel();
       project.removeEventListener('status', onStatus);
       project.removeEventListener('tree', onTree);

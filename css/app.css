@@ -25,9 +25,12 @@
   --shadow: 0 8px 28px rgba(20, 30, 25, 0.14);
 
   --editor-bg: #ffffff;
-  --editor-active: #f3f6f4;
-  --editor-selection: #cfe6dc;
-  --editor-match: #e7efd9;
+  --editor-active: rgba(40, 70, 55, 0.055);
+  --editor-selection: #a9cdfb;
+  --editor-match: rgba(120, 160, 40, 0.2);
+  --comment-bg: rgba(255, 200, 30, 0.3);
+  --comment-active: rgba(255, 170, 0, 0.55);
+  --comment-line: #e0a100;
   --pdf-bg: #e6e9e6;
 
   --tok-command: #0b5cad;
@@ -61,9 +64,12 @@
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
 
   --editor-bg: #171a18;
-  --editor-active: #1e2321;
-  --editor-selection: #26493c;
-  --editor-match: #2d3a2a;
+  --editor-active: rgba(255, 255, 255, 0.045);
+  --editor-selection: #23508c;
+  --editor-match: rgba(170, 210, 110, 0.17);
+  --comment-bg: rgba(255, 200, 30, 0.2);
+  --comment-active: rgba(255, 180, 0, 0.42);
+  --comment-line: #c08a00;
   --pdf-bg: #0e100f;
 
   --tok-command: #7ab8f5;
@@ -305,7 +311,9 @@ body.resizing .preview-body, body.resizing .editor-host { pointer-events: none; 
 .tab-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; font-size: 11px; line-height: 18px; text-align: center; }
 .count-error { background: var(--danger); color: #fff; }
 .count-warning { background: var(--warn-soft); color: var(--warn); }
-.zoom-label { min-width: 42px; text-align: center; font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.zoom-label { min-width: 42px; padding: 3px 6px; border: 0; border-radius: 6px; background: none; cursor: pointer; text-align: center; font: inherit; font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.zoom-label:hover { background: var(--surface-2); color: var(--fg); }
+.icon-btn.active { background: var(--accent-soft); color: var(--accent); }
 .preview-body { flex: 1; min-height: 0; position: relative; }
 .pdf-host { position: absolute; inset: 0; overflow: auto; }
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; min-width: min-content; }
@@ -458,3 +466,57 @@ button.commit { background: none; border: 0; font: inherit; text-align: left; cu
 .history-head .btn-primary { margin-left: auto; }
 .history-content { margin: 0 8px; padding: 12px; max-height: 52vh; overflow: auto; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); font-family: var(--mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
 @media (max-width: 640px) { .invite-form { grid-template-columns: 1fr; } .card-head { flex-wrap: wrap; } }
+
+/* ---------- who is here, comments ---------- */
+.peers { display: flex; align-items: center; margin-right: 2px; }
+.peer {
+  width: 26px; height: 26px; margin-left: -6px; border: 2px solid var(--surface); border-radius: 50%;
+  display: grid; place-items: center; color: #fff; font: 600 12px/1 var(--sans); cursor: pointer; flex: none;
+}
+.peer:first-child { margin-left: 0; }
+.peer:hover { transform: translateY(-1px); }
+.tree-peers { display: flex; gap: 2px; flex: none; }
+.tree-peer { width: 7px; height: 7px; border-radius: 50%; }
+.btn-count {
+  min-width: 18px; padding: 1px 5px; border-radius: 9px; background: var(--comment-line); color: #fff;
+  font-size: 11px; font-weight: 600; line-height: 1.45; text-align: center;
+}
+.comment-add {
+  position: fixed; z-index: 40; display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px;
+  border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface); color: var(--fg);
+  font: inherit; font-size: 12.5px; box-shadow: var(--shadow); cursor: pointer; white-space: nowrap;
+}
+.comment-add:hover { border-color: var(--comment-line); }
+.comment-add[hidden] { display: none; }
+.comment-pop {
+  position: fixed; z-index: 45; width: 320px; max-width: calc(100vw - 16px); max-height: min(70vh, 520px);
+  display: flex; flex-direction: column; gap: 8px; padding: 12px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--fg); box-shadow: var(--shadow);
+}
+.comment-thread { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; min-height: 0; }
+.comment-quote {
+  margin: 0; padding: 4px 8px; border-left: 3px solid var(--comment-line); background: var(--comment-bg);
+  font-family: var(--mono); font-size: 12px; color: var(--fg-muted); word-break: break-word; border-radius: 0 4px 4px 0;
+}
+.comment-entry { display: flex; flex-direction: column; gap: 2px; }
+.comment-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; min-height: 22px; }
+.comment-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.comment-author { font-weight: 600; }
+.comment-time { color: var(--fg-faint); flex: 1; }
+.comment-del { width: 22px; height: 22px; opacity: 0.55; }
+.comment-del:hover { opacity: 1; color: var(--danger); }
+.comment-body { font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.comment-input { width: 100%; resize: vertical; min-height: 44px; font: inherit; font-size: 13px; }
+.comment-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.comment-pop .field-error:empty { display: none; }
+.comment-toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg-muted); margin-bottom: 4px; }
+.comment-list { display: flex; flex-direction: column; gap: 4px; max-height: 60vh; overflow-y: auto; }
+.comment-list .section-title { margin: 10px 0 2px; font-family: var(--mono); font-size: 12px; text-transform: none; letter-spacing: 0; }
+.comment-row {
+  display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; text-align: left; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg); font: inherit;
+}
+.comment-row:hover { border-color: var(--border-strong); background: var(--surface-2); }
+.comment-row-quote { font-family: var(--mono); font-size: 12px; color: var(--fg-muted); border-left: 3px solid var(--comment-line); padding-left: 6px; }
+.comment-row-body { font-size: 13px; }
+.comment-row-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-faint); }

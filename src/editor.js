@@ -1,7 +1,8 @@
 // The source editor: CodeMirror 6 with LaTeX highlighting, completion, and remote-change patching.
 
 import {
-  Annotation, Compartment, EditorSelection, EditorState, EditorView, HighlightStyle, StreamLanguage, Transaction,
+  Annotation, Compartment, Decoration, EditorSelection, EditorState, EditorView, HighlightStyle, StateEffect, StateField,
+  StreamLanguage, Transaction, WidgetType,
   autocompletion, bracketMatching, closeBrackets, closeBracketsKeymap, completionKeymap, defaultKeymap, diffIndices,
   drawSelection, dropCursor, highlightActiveLine, highlightActiveLineGutter, highlightSelectionMatches,
   highlightSpecialChars, history, historyKeymap, indentOnInput, indentUnit, indentWithTab, keymap, lineNumbers,
@@ -32,6 +33,7 @@ const theme = EditorView.theme({
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--fg)' },
   '.cm-gutters': { backgroundColor: 'var(--editor-bg)', color: 'var(--fg-faint)', border: 'none' },
   '.cm-lineNumbers .cm-gutterElement': { padding: '0 10px 0 14px', minWidth: '40px' },
+  // The selection is drawn underneath the text, so line and match backgrounds have to be see-through.
   '.cm-activeLine': { backgroundColor: 'var(--editor-active)' },
   '.cm-activeLineGutter': { backgroundColor: 'var(--editor-active)', color: 'var(--fg-muted)' },
   '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { backgroundColor: 'var(--editor-selection)' },
@@ -48,10 +50,78 @@ const theme = EditorView.theme({
   '.cm-button': { backgroundImage: 'none', backgroundColor: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)', borderRadius: '6px' },
   '.cm-searchMatch': { backgroundColor: 'var(--editor-match)', outline: '1px solid var(--border-strong)' },
   '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--editor-selection)' },
+  '.cm-comment': { backgroundColor: 'var(--comment-bg)', borderBottom: '2px solid var(--comment-line)', cursor: 'pointer' },
+  '.cm-comment-active': { backgroundColor: 'var(--comment-active)' },
+  '.cm-peer-caret': { position: 'relative', borderLeft: '2px solid', marginLeft: '-1px', marginRight: '-1px', pointerEvents: 'none' },
+  '.cm-peer-label': { position: 'absolute', left: '-2px', bottom: '100%', padding: '0 5px', borderRadius: '4px 4px 4px 0', color: '#fff', fontFamily: 'var(--sans)', fontSize: '10.5px', fontWeight: '600', lineHeight: '1.5', whiteSpace: 'nowrap', pointerEvents: 'none', zIndex: '5', userSelect: 'none' },
   '.cm-gutter-lint': { width: '10px' },
   '.cm-lint-marker': { width: '8px', height: '8px' },
   '.cm-diagnostic': { fontFamily: 'var(--sans)', fontSize: '12.5px' },
 });
+
+// ---------------------------------------------------------------- comments and co-authors' cursors
+
+const setComments = StateEffect.define(); // [{id, from, to, active}]
+const setPeers = StateEffect.define();    // [{id, name, color, anchor, head}]
+
+class PeerCaret extends WidgetType {
+  constructor(name, color) { super(); this.name = name; this.color = color; }
+  eq(other) { return other.name === this.name && other.color === this.color; }
+  toDOM() {
+    const caret = document.createElement('span');
+    caret.className = 'cm-peer-caret';
+    caret.style.borderLeftColor = this.color;
+    const label = document.createElement('span');
+    label.className = 'cm-peer-label';
+    label.style.backgroundColor = this.color;
+    label.textContent = this.name;
+    caret.append(label);
+    return caret;
+  }
+  ignoreEvent() { return true; }
+}
+
+function commentDecorations(doc, items) {
+  const ranges = [];
+  for (const item of items) {
+    const from = Math.max(0, Math.min(item.from, doc.length));
+    const to = Math.max(from, Math.min(item.to, doc.length));
+    if (to > from) {
+      ranges.push(Decoration.mark({
+        class: item.active ? 'cm-comment cm-comment-active' : 'cm-comment', attributes: { 'data-comment': item.id }, commentId: item.id,
+      }).range(from, to));
+    }
+  }
+  return Decoration.set(ranges, true);
+}
+
+function peerDecorations(doc, peers) {
+  const ranges = [];
+  const clamp = (pos) => Math.max(0, Math.min(Number(pos) || 0, doc.length));
+  for (const peer of peers) {
+    if (peer.head == null) continue;
+    const head = clamp(peer.head);
+    const anchor = clamp(peer.anchor == null ? peer.head : peer.anchor);
+    if (anchor !== head) {
+      ranges.push(Decoration.mark({ class: 'cm-peer-selection', attributes: { style: `background-color: ${peer.color}3d` } }).range(Math.min(anchor, head), Math.max(anchor, head)));
+    }
+    ranges.push(Decoration.widget({ widget: new PeerCaret(peer.name, peer.color), side: 1 }).range(head));
+  }
+  return Decoration.set(ranges, true);
+}
+
+// Both sets move along with edits, so a mark stays on its text between refreshes.
+const decorationField = (effect, build) => StateField.define({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    let next = value.map(transaction.changes);
+    for (const item of transaction.effects) if (item.is(effect)) next = build(transaction.state.doc, item.value);
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+const commentField = decorationField(setComments, commentDecorations);
+const peerField = decorationField(setPeers, peerDecorations);
 
 // ---------------------------------------------------------------- completion data
 
@@ -196,10 +266,11 @@ export function computeChanges(oldText, newText) {
 export class Editor {
   /**
    * @param {HTMLElement} parent
-   * @param {{onChange: (path: string, text: string) => void, onSave: () => void, onCompile: () => void, getProjectData: () => object}} hooks
+   * @param {{onChange: (path: string, text: string, info: {remote: boolean}) => void, onSave: () => void, onCompile: () => void, getProjectData: () => object,
+   *          onSelection?: () => void, onCommentClick?: (id: string) => void, onAddComment?: () => void}} hooks
    */
   constructor(parent, hooks) {
-    this.hooks = hooks;
+    this.hooks = { onSelection: () => {}, onCommentClick: () => {}, onAddComment: () => {}, ...hooks };
     this.states = new Map();
     this.path = null;
     this.wrap = new Compartment();
@@ -215,7 +286,7 @@ export class Editor {
       EditorState.allowMultipleSelections.of(true), indentOnInput(), bracketMatching(), closeBrackets(),
       highlightActiveLine(), highlightSelectionMatches(), search({ top: true }), lintGutter(),
       indentUnit.of('  '), EditorState.tabSize.of(2),
-      syntaxHighlighting(highlight), theme,
+      syntaxHighlighting(highlight), theme, commentField, peerField,
       isTex ? StreamLanguage.define(stex) : [],
       isTex ? autocompletion({ override: [completionSource(this.hooks.getProjectData)], icons: false }) : [],
       this.wrap.of(this.wrapEnabled ? EditorView.lineWrapping : []),
@@ -226,10 +297,22 @@ export class Editor {
         { key: 'Mod-Enter', preventDefault: true, run: () => { this.hooks.onCompile(); return true; } },
         { key: 'Mod-b', preventDefault: true, run: wrapSelection('\\textbf{', '}') },
         { key: 'Mod-i', preventDefault: true, run: wrapSelection('\\textit{', '}') },
+        { key: 'Mod-Alt-m', preventDefault: true, run: () => { this.hooks.onAddComment(); return true; } },
         ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab,
       ]),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged && this.path === path) this.hooks.onChange(path, update.state.doc.toString());
+        if (update.docChanged && this.path === path) {
+          const remote = update.transactions.some((transaction) => transaction.annotation(remoteChange));
+          this.hooks.onChange(path, update.state.doc.toString(), { remote });
+        }
+        if ((update.selectionSet || update.docChanged || update.focusChanged) && this.path === path) this.hooks.onSelection();
+      }),
+      EditorView.domEventHandlers({
+        click: (event, view) => {
+          const mark = event.target instanceof Element ? event.target.closest('[data-comment]') : null;
+          if (mark && view.state.selection.main.empty) this.hooks.onCommentClick(mark.dataset.comment);
+          return false;
+        },
       }),
     ];
   }
@@ -294,4 +377,48 @@ export class Editor {
   }
 
   focus() { this.view.focus(); }
+
+  // ---- comments and co-authors' cursors (only ever about the file that is open)
+
+  /** @param {{id: string, from: number, to: number, active?: boolean}[]} items */
+  setComments(items) {
+    if (this.path) this.view.dispatch({ effects: setComments.of(items) });
+  }
+
+  /** @param {{id: string, name: string, color: string, anchor: number|null, head: number|null}[]} peers */
+  setPeers(peers) {
+    if (this.path) this.view.dispatch({ effects: setPeers.of(peers) });
+  }
+
+  /** Where each comment mark is now, after any typing since it was placed: id -> {from, to}. */
+  commentRanges() {
+    const out = new Map();
+    const marks = this.path ? this.view.state.field(commentField, false) : null;
+    if (marks) marks.between(0, this.view.state.doc.length, (from, to, value) => { out.set(value.spec.commentId, { from, to }); });
+    return out;
+  }
+
+  text() { return this.view.state.doc.toString(); }
+  slice(from, to) { return this.view.state.sliceDoc(from, to); }
+  get hasFocus() { return this.view.hasFocus; }
+  get scroller() { return this.view.scrollDOM; }
+
+  selection() {
+    const range = this.view.state.selection.main;
+    return { anchor: range.anchor, head: range.head, from: range.from, to: range.to, empty: range.empty };
+  }
+
+  /** Screen rectangle of a position, or null while it is scrolled far out of view. */
+  coords(position) {
+    return this.view.coordsAtPos(Math.max(0, Math.min(position, this.view.state.doc.length)));
+  }
+
+  lineOf(position) {
+    return this.view.state.doc.lineAt(Math.max(0, Math.min(position, this.view.state.doc.length))).number;
+  }
+
+  scrollTo(position) {
+    const target = Math.max(0, Math.min(position, this.view.state.doc.length));
+    this.view.dispatch({ effects: EditorView.scrollIntoView(target, { y: 'center' }) });
+  }
 }
