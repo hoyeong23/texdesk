@@ -26,5 +26,6 @@ jobs:
           test -n "$url" || url=$(sed -n "s/^export const SUPABASE_URL = '\(.*\)';$/\1/p" config.js)
           test -n "$key" || key=$(sed -n "s/^export const SUPABASE_KEY = '\(.*\)';$/\1/p" config.js)
           test -n "$url" || { echo "No Supabase URL configured; nothing to do"; exit 0; }
+          url="${url%/}"; url="${url%/rest/v1}"
           curl --fail --silent --show-error --max-time 30 -X POST "$url/rest/v1/rpc/tex_signup_info" \
             -H "apikey: $key" -H "Content-Type: application/json" -d '{}'

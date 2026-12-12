@@ -44,6 +44,8 @@ jobs:
         run: |
           mkdir _site
           cp -r index.html config.js css src lib vendor LICENSE README.md _site/
+          # The dashboard's Data API page shows the URL as https://<ref>.supabase.co/rest/v1/; accept that too.
+          SUPABASE_URL="${SUPABASE_URL%/}"; SUPABASE_URL="${SUPABASE_URL%/rest/v1}"
           if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_KEY" ]; then
             printf "export const SUPABASE_URL = '%s';\nexport const SUPABASE_KEY = '%s';\n" "$SUPABASE_URL" "$SUPABASE_KEY" > _site/config.js
             echo "config.js written from repository variables ($SUPABASE_URL)"

@@ -92,9 +92,9 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 
 **4. 이메일 확인 끄기** — Authentication → Sign In / Providers → User Signups에서 **Confirm email**을 끕니다.
 
-**5. 키 두 개 복사** — Supabase의 Project Settings → Data API(또는 API Keys)에서
-- **Project URL** (`https://xxxx.supabase.co`)
-- **publishable 키** (`sb_publishable_...`, 예전 화면에서는 `anon` `public` 키)
+**5. 키 두 개 복사** — Supabase 왼쪽 아래 톱니바퀴(Project Settings)에서
+- **API Keys** → Publishable key의 **`sb_publishable_...`** 값 (예전 화면에서는 `anon` `public` 키)
+- **Data API** → **API URL** (`https://xxxx.supabase.co/rest/v1/`. 끝의 `/rest/v1/`은 붙은 채로 넣어도 됩니다)
 
 를 복사합니다. 둘 다 공개되어도 되는 값입니다. **`service_role` / secret 키는 어디에도 넣지 마세요.**
 
@@ -102,7 +102,7 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 
 | Name | Value |
 | --- | --- |
-| `SUPABASE_URL` | Project URL |
+| `SUPABASE_URL` | API URL (Project URL) |
 | `SUPABASE_KEY` | publishable 키 |
 
 (Secrets가 아니라 **Variables** 탭입니다.)
