@@ -41,6 +41,7 @@ node tests/devserver.mjs 8180           # http://localhost:8180
 - **계정·공유·메모까지 시험**: `node tests/mock_supabase.mjs 8175`를 띄우고 브라우저 콘솔에서
   `localStorage.setItem('texdesk.backend', JSON.stringify({url: 'http://localhost:8175'}))`
   권한 규칙 검사는 `node tests/schema_test.mjs http://localhost:8175` (가짜 서버 전용, 데이터를 지우고 시작).
+  동기화 도구(`tools/texdesk_sync.py`) 검사는 `python tests/sync_test.py http://localhost:8175` (같은 가짜 서버 전용).
 - **Claude API 없이 AI 패널 시험**: `node tests/mock_anthropic.mjs 8176`을 띄우고 브라우저 콘솔에서
   `localStorage.setItem('texdesk.ai.baseUrl', JSON.stringify('http://localhost:8176'))`
   연결할 때는 그 파일 위쪽의 `TEST_KEY`(지어낸 값)를 씁니다. 요청 글에 넣는 단어에 따라 답이 달라집니다(파일 머리말 참고).

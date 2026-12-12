@@ -13,6 +13,7 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 - **미리보기** — 편집기에서 수식, 표, 그림 명령 위에 마우스를 올리면 렌더링된 모습이 뜹니다.
 - **PDF에서 원본으로** — PDF를 더블클릭(또는 Ctrl+클릭)하면 편집기가 그 부분의 원본 줄로 이동합니다.
 - **편집기 색 테마** — Dracula, Solarized, Nord 등 열 가지 색 조합을 고를 수 있습니다.
+- **로컬 폴더와 동기화** — 프로젝트를 내 컴퓨터 폴더로 받아 Claude Code 같은 로컬 도구로 고치고 다시 올릴 수 있습니다(API 키 불필요).
 - **AI 수정** — 자기 Claude API 키를 연결하면 Claude가 LaTeX 수정안을 냅니다. 바뀌기 전과 후를 비교해 보고, 고른 것만 파일에 적용합니다.
 
 ## 쓰는 법
@@ -60,6 +61,30 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 - 읽기 전용 멤버는 수정안을 볼 수만 있고 적용할 수 없습니다.
 - 모델(Opus · Sonnet · Haiku)은 탭 위쪽에서 고릅니다. 입력창 아래에 이 대화에서 쓴 토큰 수와 대략의 금액이 나옵니다. 실제 청구액은 Claude Console에서 확인하세요.
 - Claude는 컴파일을 하거나 PDF·그림을 볼 수 없습니다. 수정이 맞는지는 적용한 뒤 컴파일해서 확인하세요.
+
+### 내 컴퓨터의 Claude로 고치기 (동기화 도구)
+
+사이트의 AI 탭은 API 키가 필요합니다. 키 없이 **Claude 구독(Pro·Max·Team)** 으로 고치고 싶다면, 프로젝트를 내 컴퓨터 폴더로 받아 Claude Code(터미널이나 Claude 데스크톱 앱)로 고친 뒤 다시 올리면 됩니다. [`tools/texdesk_sync.py`](tools/texdesk_sync.py) 파일 하나가 그 일을 합니다. Python 3과 git만 있으면 되고 따로 설치할 것은 없습니다.
+
+```sh
+python texdesk_sync.py login https://hoyeong23.github.io/texdesk/   # 한 번만. 이메일과 비밀번호를 묻습니다
+python texdesk_sync.py projects                                     # 내 프로젝트 목록
+python texdesk_sync.py pull "프로젝트 이름" paper                   # paper 폴더로 받기
+
+cd paper          # 이 폴더를 Claude Code로 열고 "서론을 다듬어줘"처럼 요청합니다
+python ../texdesk_sync.py status    # 무엇이 바뀌었는지
+python ../texdesk_sync.py push      # 고친 파일 올리기
+python ../texdesk_sync.py pull      # 다른 멤버가 저장한 내용 받기
+```
+
+- 주소에는 자기 연구실 TeXDesk 사이트 주소를 넣습니다. 로그인은 사이트와 같은 계정입니다.
+- 비밀번호는 이 프로그램에 직접 입력하며 저장되지 않습니다. 컴퓨터에는 로그인 세션만 `~/.texdesk/sessions.json`에 남고, `logout`으로 지웁니다.
+- `push`는 먼저 다른 멤버의 저장을 받아 합친 다음 올립니다. 서로 다른 줄의 수정은 자동으로 합쳐지고, 같은 줄을 고쳤으면 올리지 않고 멈춥니다. 파일 안의 `% <<<<<<<` 표시를 정리한 뒤 다시 `push` 하세요.
+- 올린 내용은 사이트의 **변경 기록**에 남으므로 되돌릴 수 있습니다. 사이트를 열어 둔 멤버 화면에도 몇 초 안에 반영됩니다.
+- 로컬에서 컴파일하며 생긴 파일(`.aux`, `.log`, `main.tex` 옆의 `main.pdf` 등)과 `CLAUDE.md`, 점(`.`)으로 시작하는 파일은 올리지 않습니다.
+- 프로젝트 파일의 절반 넘게 지워지는 `push`는 실수일 수 있어 막습니다. 정말 지우려면 `push --allow-delete`.
+- 읽기 전용 멤버는 받기만 할 수 있습니다.
+- Claude Code에게 "고친 뒤 `python ../texdesk_sync.py push`까지 실행해줘"라고 하면 올리는 것까지 맡길 수 있습니다.
 
 ### 단축키
 
@@ -155,6 +180,7 @@ python -m http.server 8173
 cd build && npm install && cd ..
 node tests/mock_supabase.mjs 8175                  # schema.sql과 live.sql을 메모리 안의 Postgres에서 그대로 실행합니다
 node tests/schema_test.mjs http://localhost:8175   # 권한 규칙 검사 (가짜 서버 전용, 데이터를 지우고 시작합니다)
+python tests/sync_test.py http://localhost:8175    # 동기화 도구 검사 (가짜 서버 전용, 데이터를 지우고 시작합니다)
 ```
 
 그리고 `http://localhost:8173`의 브라우저 콘솔에서 `localStorage.setItem('texdesk.backend', JSON.stringify({url: 'http://localhost:8175'}))`를 실행하면 로컬에서 띄운 편집기가 가짜 서버를 씁니다. 이 설정은 localhost에서 열었을 때만 적용됩니다.
@@ -187,6 +213,7 @@ src/ai.js               Claude API 호출 (키 보관, 요청·스트리밍, 수
 src/aipanel.js          AI 탭 (키 연결, 대화, 수정안 카드)
 lib/                    묶어 둔 서드파티 라이브러리 (CodeMirror, PDF.js, KaTeX, node-diff3, fflate, supabase-js, Claude SDK)
 vendor/texlyre-busytex  TeX 엔진 JS 래퍼
+tools/texdesk_sync.py   프로젝트를 로컬 폴더와 맞추는 명령줄 도구 (받기 · 병합 · 올리기)
 tests/                  로컬 가짜 서버(Supabase, Claude API), 개발용 서버, 권한 규칙 검사
 ```
 
