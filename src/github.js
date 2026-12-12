@@ -116,8 +116,11 @@ export class GitHub {
     return this.request('POST', `${this.repoPath(owner, repo)}/git/trees`, { body: { base_tree: baseTree, tree: entries } });
   }
 
-  createCommit(owner, repo, message, tree, parents) {
-    return this.request('POST', `${this.repoPath(owner, repo)}/git/commits`, { body: { message, tree, parents } });
+  /** `author` ({name, email}) is set for guests on an invite link; otherwise GitHub uses the token's owner. */
+  createCommit(owner, repo, message, tree, parents, author = null) {
+    const body = { message, tree, parents };
+    if (author) body.author = { name: author.name, email: author.email, date: new Date().toISOString() };
+    return this.request('POST', `${this.repoPath(owner, repo)}/git/commits`, { body });
   }
 
   updateRef(owner, repo, branch, sha) {

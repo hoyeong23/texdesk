@@ -52,13 +52,14 @@ async function mapLimit(items, limit, fn) {
 
 export class Project extends EventTarget {
   /** @param {{gh?: import('./github.js').GitHub, owner?: string, repo?: string, branch?: string, labels?: object}} options */
-  constructor({ gh = null, owner = null, repo = null, branch = null, labels } = {}) {
+  constructor({ gh = null, owner = null, repo = null, branch = null, labels, author = null } = {}) {
     super();
     this.gh = gh;
     this.owner = owner;
     this.repo = repo;
     this.branch = branch;
     this.local = !gh;
+    this.author = author;
     this.labels = labels || { mine: 'mine', theirs: 'theirs' };
     this.files = new Map();
     this.headSha = null;
@@ -481,7 +482,7 @@ export class Project extends EventTarget {
         });
 
         const tree = await this.gh.createTree(this.owner, this.repo, this.treeSha, entries);
-        const commit = await this.gh.createCommit(this.owner, this.repo, message || describeChanges(snapshot), tree.sha, [this.headSha]);
+        const commit = await this.gh.createCommit(this.owner, this.repo, message || describeChanges(snapshot), tree.sha, [this.headSha], this.author);
         try {
           await this.gh.updateRef(this.owner, this.repo, this.branch, commit.sha);
         } catch (error) {

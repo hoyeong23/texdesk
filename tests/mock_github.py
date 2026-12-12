@@ -3,7 +3,7 @@
 Run:  python tests/mock_github.py   (listens on http://localhost:8174)
 Then, in the browser console of the locally served app:
     localStorage.setItem('texdesk.apiBase', '"http://localhost:8174"')
-and connect with the token  test-token.
+and connect with the token  test-token.  Invite links use  github_pat_mock_invite  (test-user/paper only).
 The app only honours that override when it is itself served from localhost.
 
 POST /__test/commit  {"files": {"path": "text or null"}, "author": "Name"}  simulates a co-author's push.
@@ -18,6 +18,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = 'test-token'
+# A repository-scoped token as used in invite links: it only reaches test-user/paper.
+INVITE_TOKEN = 'github_pat_mock_invite'
 MAIN_TEX = r"""\documentclass{article}
 \usepackage{amsmath}
 \title{Shared Paper}
@@ -152,8 +154,12 @@ class Handler(BaseHTTPRequestHandler):
             files = repo.trees[repo.commits[repo.refs['main']]['tree']]
             return self.send(200, {name: repo.blobs[sha].decode('utf-8', 'replace') for name, sha in files.items()})
 
-        if self.headers.get('Authorization') != 'Bearer ' + TOKEN:
+        auth = self.headers.get('Authorization')
+        if auth not in ('Bearer ' + TOKEN, 'Bearer ' + INVITE_TOKEN):
             return self.send(401, {'message': 'Bad credentials'})
+        scoped = auth == 'Bearer ' + INVITE_TOKEN
+        if scoped and not path.startswith('/repos/test-user/paper'):
+            return self.send(404 if path.startswith('/repos/') else 403, {'message': 'Resource not accessible by personal access token'})
         if path == '/user':
             return self.send(200, {'login': 'test-user', 'name': 'Test User', 'avatar_url': ''})
         if path == '/user/repos':
@@ -213,7 +219,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(201, {'sha': repo.put_tree(files)})
         if rest == '/git/commits' and method == 'POST':
             data = self.body()
-            return self.send(201, {'sha': repo.put_commit(data['message'], data['tree'], data['parents'])})
+            author = (data.get('author') or {}).get('name', 'Test User')
+            return self.send(201, {'sha': repo.put_commit(data['message'], data['tree'], data['parents'], author)})
         if rest == '/commits':
             out, sha = [], repo.refs.get('main')
             while sha and len(out) < 40:

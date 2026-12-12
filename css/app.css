@@ -420,3 +420,18 @@ button.issue:hover { background: var(--surface-2); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* invite links */
+.invite-form { display: grid; grid-template-columns: 1fr 160px auto; gap: 8px; }
+.invite-result { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--accent-soft); }
+.invite-ready { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--fg); }
+.invite-ready svg { color: var(--accent); flex: none; }
+.step-detail { display: block; margin-top: 2px; font-size: 12.5px; color: var(--fg-faint); }
+.share-alt { border-top: 1px solid var(--border); padding-top: 10px; }
+.share-alt summary { cursor: pointer; font-weight: 550; font-size: 13px; color: var(--fg-muted); }
+.share-alt[open] summary { margin-bottom: 10px; }
+.share-alt .copy-row { margin-top: 10px; }
+.account-name { font-weight: 550; }
+.account-row .btn { margin-left: 0; }
+.account-row .account-first { margin-left: auto; }
+@media (max-width: 640px) { .invite-form { grid-template-columns: 1fr; } }

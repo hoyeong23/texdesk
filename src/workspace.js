@@ -3,7 +3,9 @@
 import { strToU8, zipSync } from '../lib/vendor.js';
 import { Compiler, ENGINES, REMOTE_ENDPOINT } from './compiler.js';
 import { Editor } from './editor.js';
+import { GitHub } from './github.js';
 import { getLanguage, setLanguage, t } from './i18n.js';
+import { encodeInvite, guestAuthor, inviteUrl, isClassicToken, setGuestName } from './invite.js';
 import { PdfView } from './pdfview.js';
 import { applyTheme } from './theme.js';
 import { confirmDialog, modal, popupMenu, promptDialog, toast } from './ui.js';
@@ -81,7 +83,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       statusPill),
     el('div', { class: 'topbar-right' },
       el('div', { class: 'btn-group' }, compileButton, compileMenuButton),
-      project.local ? null : el('button', { class: 'btn', type: 'button', onclick: () => openShare() }, icon(ICONS.share, 15), el('span', { class: 'btn-text' }, t('share'))),
+      project.local || (user && user.guest) ? null : el('button', { class: 'btn', type: 'button', onclick: () => openShare() }, icon(ICONS.share, 15), el('span', { class: 'btn-text' }, t('share'))),
       project.local ? null : el('button', { class: 'btn', type: 'button', onclick: () => openHistory() }, icon(ICONS.history, 15), el('span', { class: 'btn-text' }, t('history'))),
       el('button', { class: 'btn', type: 'button', onclick: (event) => openDownloadMenu(event.currentTarget) }, icon(ICONS.download, 15), el('span', { class: 'btn-text' }, t('download'))),
       el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('settings'), title: t('settings'), onclick: () => openSettings() }, icon(ICONS.settings, 17))));
@@ -587,8 +589,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
 
   // ------------------------------------------------------------ dialogs
 
-  function openShare() {
-    const url = `${location.origin}${location.pathname}#/${project.owner}/${project.repo}${project.branch ? `/${project.branch}` : ''}`;
+  function copyRow(url) {
     const input = el('input', { class: 'input', type: 'text', readonly: true, value: url, onfocus: (event) => event.currentTarget.select() });
     const copy = el('button', {
       class: 'btn btn-primary', type: 'button',
@@ -597,16 +598,66 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
         toast(t('linkCopied'), { type: 'success' });
       },
     }, icon(ICONS.copy, 15), t('copyLink'));
-    const repoUrl = `https://github.com/${project.owner}/${project.repo}`;
+    return el('div', { class: 'copy-row' }, input, copy);
+  }
+
+  function openShare() {
+    const repoName = `${project.owner}/${project.repo}`;
+    const repoUrl = `https://github.com/${repoName}`;
+    const plainUrl = `${location.origin}${location.pathname}#/${repoName}${project.branch ? `/${project.branch}` : ''}`;
+    const tokenUrl = 'https://github.com/settings/personal-access-tokens/new'
+      + `?name=${encodeURIComponent(`TeXDesk ${project.repo}`)}&description=${encodeURIComponent('Invite link for co-authors')}`
+      + `&target_name=${encodeURIComponent(project.owner)}&contents=write`;
+    const external = (href, label) => el('a', { href, target: '_blank', rel: 'noopener' }, label, icon(ICONS.external, 12));
+
+    const tokenInput = el('input', { class: 'input', type: 'password', placeholder: 'github_pat_…', autocomplete: 'off', spellcheck: 'false', 'aria-label': t('inviteTokenLabel') });
+    const passwordInput = el('input', { class: 'input', type: 'text', placeholder: t('invitePasswordOptional'), autocomplete: 'off', spellcheck: 'false', 'aria-label': t('invitePasswordOptional') });
+    const error = el('p', { class: 'field-error', role: 'alert' });
+    const result = el('div', { class: 'invite-result', hidden: true });
+    const create = el('button', {
+      class: 'btn btn-primary', type: 'button',
+      onclick: async () => {
+        const token = tokenInput.value.trim();
+        error.textContent = '';
+        if (!token) { error.textContent = t('tokenEmpty'); return; }
+        if (isClassicToken(token)) { error.textContent = t('inviteClassicRefused'); return; }
+        create.disabled = true;
+        try {
+          const info = await new GitHub(token).repo(project.owner, project.repo);
+          if (!(info.permissions && info.permissions.push)) throw new Error(t('inviteNoWrite'));
+          const password = passwordInput.value;
+          const url = inviteUrl(project.owner, project.repo, project.branch, await encodeInvite(token, password));
+          result.hidden = false;
+          clear(result).append(
+            el('p', { class: 'invite-ready' }, icon(ICONS.check, 15), password ? t('inviteReadyPassword') : t('inviteReady')),
+            copyRow(url));
+        } catch (failure) {
+          error.textContent = describeError(failure);
+        } finally {
+          create.disabled = false;
+        }
+      },
+    }, t('inviteCreate'));
+
     modal({
       title: t('shareTitle'),
       wide: true,
       body: [
-        el('div', { class: 'copy-row' }, input, copy),
+        el('h3', { class: 'section-title' }, t('inviteTitle')),
+        el('p', { class: 'modal-text' }, t('inviteIntro')),
         el('ol', { class: 'steps' },
-          el('li', {}, t('shareStep1'), ' ', el('a', { href: `${repoUrl}/settings/access`, target: '_blank', rel: 'noopener' }, t('shareInvite'), icon(ICONS.external, 12))),
-          el('li', {}, t('shareStep2')),
-          el('li', {}, t('shareStep3'), ' ', el('a', { href: 'https://github.com/settings/tokens/new?scopes=repo&description=TeXDesk', target: '_blank', rel: 'noopener' }, t('shareToken'), icon(ICONS.external, 12)))),
+          el('li', {}, t('inviteStep1'), ' ', external(tokenUrl, t('inviteTokenCreate')), el('span', { class: 'step-detail' }, t('inviteStep1Detail', { repo: repoName }))),
+          el('li', {}, t('inviteStep2'))),
+        el('div', { class: 'invite-form' }, tokenInput, passwordInput, create),
+        error, result,
+        el('p', { class: 'hint' }, t('inviteWarning'), ' ', external('https://github.com/settings/personal-access-tokens', t('inviteManage'))),
+        el('details', { class: 'share-alt' },
+          el('summary', {}, t('shareAccountTitle')),
+          el('ol', { class: 'steps' },
+            el('li', {}, t('shareStep1'), ' ', external(`${repoUrl}/settings/access`, t('shareInvite'))),
+            el('li', {}, t('shareStep2')),
+            el('li', {}, t('shareStep3'), ' ', external('https://github.com/settings/tokens/new?scopes=repo&description=TeXDesk', t('shareToken')))),
+          copyRow(plainUrl)),
         el('p', { class: 'hint' }, project.isPrivate ? t('sharePrivateNote') : t('sharePublicNote')),
       ],
       actions: [{ label: t('close') }],
@@ -657,11 +708,26 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
         user ? el('h3', { class: 'section-title' }, t('account')) : null,
         user ? el('div', { class: 'account-row' },
           user.avatar_url ? el('img', { class: 'avatar', src: user.avatar_url, alt: '' }) : null,
-          el('span', {}, user.login),
-          el('button', { class: 'btn', type: 'button', onclick: () => { document.querySelectorAll('.modal-backdrop').forEach((node) => node.remove()); onLogout(); } }, t('logout'))) : null,
+          el('span', { class: 'account-name' }, user.login),
+          user.guest ? el('span', { class: 'chip' }, t('guest')) : null,
+          user.guest ? el('button', { class: 'btn account-first', type: 'button', onclick: () => { closeModals(); changeGuestName(); } }, t('changeName')) : null,
+          el('button', { class: `btn ${user.guest ? '' : 'account-first'}`, type: 'button', onclick: () => { closeModals(); onLogout(); } }, user.guest ? t('leaveProject') : t('logout'))) : null,
       ],
       actions: [{ label: t('close'), primary: true }],
     });
+  }
+
+  const closeModals = () => document.querySelectorAll('.modal-backdrop').forEach((node) => node.remove());
+
+  async function changeGuestName() {
+    const value = await promptDialog({
+      title: t('changeName'), label: t('guestNameLabel'), value: user.login, confirmLabel: t('ok'),
+      validate: (input) => (input.trim() ? null : t('invalidName')),
+    });
+    if (value == null) return;
+    user.login = value.trim().slice(0, 40);
+    setGuestName(user.login);
+    project.author = guestAuthor(user.login);
   }
 
   // ------------------------------------------------------------ project events

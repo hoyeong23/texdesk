@@ -2,6 +2,7 @@
 
 import { GitHub, GitHubError } from './github.js';
 import { t } from './i18n.js';
+import { decodeInvite, getGuestName, getInvite, guestAuthor, inviteNeedsPassword, listInvites, removeInvite, setGuestName, storeInvite } from './invite.js';
 import { Project, starterFiles } from './project.js';
 import { applyTheme } from './theme.js';
 import { toast } from './ui.js';
@@ -12,6 +13,7 @@ const root = document.getElementById('app');
 const session = { gh: null, user: null };
 let mounted = null;
 let renderId = 0;
+let guestSession = false;
 
 const TOKEN_KEY = 'texdesk.token';
 const CLASSIC_TOKEN_URL = 'https://github.com/settings/tokens/new?scopes=repo&description=TeXDesk';
@@ -23,20 +25,28 @@ render();
 
 function parseRoute() {
   let hash = location.hash.replace(/^#\/?/, '');
+  let invite = null;
+  const query = hash.indexOf('?');
+  if (query >= 0) {
+    invite = new URLSearchParams(hash.slice(query + 1)).get('invite');
+    hash = hash.slice(0, query);
+  }
   try { hash = decodeURIComponent(hash); } catch { /* keep raw */ }
   if (hash === 'local') return { name: 'local' };
   const parts = hash.split('/').filter(Boolean);
   const valid = /^[A-Za-z0-9_.-]+$/;
   if (parts.length >= 2 && valid.test(parts[0]) && valid.test(parts[1])) {
-    return { name: 'repo', owner: parts[0], repo: parts[1], branch: parts.slice(2).join('/') || null };
+    return { name: 'repo', owner: parts[0], repo: parts[1], branch: parts.slice(2).join('/') || null, invite };
   }
   return { name: 'home' };
 }
 
+const routeHash = (route) => `#/${route.owner}/${route.repo}${route.branch ? `/${route.branch}` : ''}`;
+
 function describeError(error) {
   if (error instanceof GitHubError) {
     if (error.status === 0) return t('errNetwork');
-    if (error.status === 401) return t('errToken');
+    if (error.status === 401) return guestSession ? t('errInvite') : t('errToken');
     if (error.message === 'rate-limit') return t('errRateLimit');
     if (error.status === 403) return t('errForbidden');
     if (error.status === 404) return t('errNotFound');
@@ -83,13 +93,87 @@ async function render() {
       if (id !== renderId) return;
     }
     if (route.name === 'repo') {
-      if (!session.gh) return renderConnect(route);
-      return await openRepo(route, id);
+      if (route.invite && !(await acceptInvite(route))) return;
+      const access = await resolveAccess(route);
+      if (id !== renderId) return;
+      if (!access) return renderConnect(route);
+      if (access.guest && !getGuestName()) return renderGuestName();
+      return await openRepo(route, id, access);
     }
+    guestSession = false;
     return session.gh ? await renderProjects(id) : renderConnect(null);
   } catch (error) {
     if (id === renderId) renderError(error);
   }
+}
+
+// ---------------------------------------------------------------- invite links
+
+/** Keep the token from an invite link in this browser and remove it from the address bar. */
+async function acceptInvite(route) {
+  if (inviteNeedsPassword(route.invite)) {
+    renderInvitePassword(route);
+    return false;
+  }
+  storeInvite(route.owner, route.repo, route.branch, route.invite);
+  history.replaceState(null, '', location.pathname + location.search + routeHash(route));
+  return true;
+}
+
+/** Use the visitor's own GitHub login when it can write to the repository; otherwise fall back to an invite. */
+async function resolveAccess(route) {
+  const invite = getInvite(route.owner, route.repo);
+  if (session.gh) {
+    if (!invite) return { gh: session.gh, guest: false };
+    try {
+      const info = await session.gh.repo(route.owner, route.repo);
+      if (info.permissions && info.permissions.push) return { gh: session.gh, guest: false };
+    } catch { /* no access with the personal login: use the invite */ }
+  }
+  return invite ? { gh: new GitHub(invite.token), guest: true } : null;
+}
+
+function renderInvitePassword(route) {
+  const input = el('input', { class: 'input', type: 'password', autocomplete: 'off', 'aria-label': t('invitePassword') });
+  const error = el('p', { class: 'field-error', role: 'alert' });
+  shell(el('div', { class: 'center-card' },
+    el('h2', {}, t('invitePasswordTitle')),
+    el('p', {}, t('invitePasswordText', { repo: `${route.owner}/${route.repo}` })),
+    el('form', {
+      class: 'token-form',
+      onsubmit: async (event) => {
+        event.preventDefault();
+        try {
+          const token = await decodeInvite(route.invite, input.value);
+          storeInvite(route.owner, route.repo, route.branch, token);
+          history.replaceState(null, '', location.pathname + location.search + routeHash(route));
+          render();
+        } catch {
+          error.textContent = t('invitePasswordWrong');
+          input.select();
+        }
+      },
+    }, input, el('button', { class: 'btn btn-primary', type: 'submit' }, t('open'))),
+    error));
+  input.focus();
+}
+
+function renderGuestName() {
+  const input = el('input', { class: 'input', type: 'text', maxlength: '40', autocomplete: 'name', 'aria-label': t('guestNameLabel'), placeholder: t('guestNamePlaceholder') });
+  shell(el('div', { class: 'center-card' },
+    el('h2', {}, t('guestNameTitle')),
+    el('p', {}, t('guestNameText')),
+    el('form', {
+      class: 'token-form',
+      onsubmit: (event) => {
+        event.preventDefault();
+        const name = input.value.trim();
+        if (!name) { input.focus(); return; }
+        setGuestName(name);
+        render();
+      },
+    }, input, el('button', { class: 'btn btn-primary', type: 'submit' }, t('start')))));
+  input.focus();
 }
 
 // ---------------------------------------------------------------- simple screens
@@ -148,10 +232,16 @@ function renderConnect(route) {
     },
   }, input, button);
 
+  const invites = listInvites();
   shell(
     el('section', { class: 'hero' },
       el('h1', {}, t('heroTitle')),
       el('p', { class: 'hero-lead' }, t('heroLead'))),
+    !route && invites.length ? el('section', { class: 'card card-wide' },
+      el('h2', {}, t('invitedProjects')),
+      el('div', { class: 'repo-list' }, invites.map((invite) => el('a', { class: 'repo', href: `#/${invite.owner}/${invite.repo}${invite.branch ? `/${invite.branch}` : ''}` },
+        icon(ICONS.folder, 16),
+        el('span', { class: 'repo-name' }, el('span', { class: 'repo-owner' }, `${invite.owner} / `), invite.repo))))) : null,
     el('div', { class: 'home-grid' },
       el('section', { class: 'card' },
         el('h2', {}, route ? t('connectTitleRepo', { repo: `${route.owner}/${route.repo}` }) : t('connectTitle')),
@@ -219,12 +309,13 @@ async function renderProjects(id) {
 
 // ---------------------------------------------------------------- opening projects
 
-function mount(project) {
+function mount(project, access = null) {
+  const guest = !!(access && access.guest);
   mounted = mountWorkspace(root, {
     project,
-    user: session.user,
+    user: guest ? { login: getGuestName(), guest: true } : session.user,
     onHome: () => { location.hash = '#/'; },
-    onLogout: logout,
+    onLogout: guest ? () => { removeInvite(project.owner, project.repo); location.hash = '#/'; } : logout,
     describeError,
   });
 }
@@ -241,11 +332,14 @@ async function openLocal(id) {
   mount(project);
 }
 
-async function openRepo(route, id) {
+async function openRepo(route, id, access) {
   renderLoading(t('openingRepo', { repo: `${route.owner}/${route.repo}` }));
+  guestSession = access.guest;
+  const invite = access.guest ? getInvite(route.owner, route.repo) : null;
   const project = new Project({
-    gh: session.gh, owner: route.owner, repo: route.repo, branch: route.branch,
+    gh: access.gh, owner: route.owner, repo: route.repo, branch: route.branch || (invite && invite.branch) || null,
     labels: { mine: t('conflictMine'), theirs: t('conflictTheirs') },
+    author: access.guest ? guestAuthor(getGuestName()) : null,
   });
   try {
     await project.open((done, total) => {
@@ -254,21 +348,23 @@ async function openRepo(route, id) {
   } catch (error) {
     project.stop();
     if (id !== renderId) return;
-    if (error && error.code === 'empty') return renderEmptyRepo(route);
+    if (error && error.code === 'empty') return renderEmptyRepo(route, access.gh);
+    // A revoked or expired invite is useless: forget it so the visitor is not stuck on it.
+    if (access.guest && error instanceof GitHubError && error.status === 401) removeInvite(route.owner, route.repo);
     throw error;
   }
   if (id !== renderId) { project.stop(); return; }
-  mount(project);
+  mount(project, access);
 }
 
-function renderEmptyRepo(route) {
+function renderEmptyRepo(route, gh) {
   const button = el('button', {
     class: 'btn btn-primary', type: 'button',
     onclick: async () => {
       button.disabled = true;
       try {
         for (const [path, text] of Object.entries(starterFiles(route.repo))) {
-          await session.gh.putFile(route.owner, route.repo, path, encodeUtf8(text), `Add ${path}`, route.branch);
+          await gh.putFile(route.owner, route.repo, path, encodeUtf8(text), `Add ${path}`, route.branch);
         }
         render();
       } catch (error) {
