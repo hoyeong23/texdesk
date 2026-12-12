@@ -13,6 +13,7 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 - **미리보기** — 편집기에서 수식, 표, 그림 명령 위에 마우스를 올리면 렌더링된 모습이 뜹니다.
 - **PDF에서 원본으로** — PDF를 더블클릭(또는 Ctrl+클릭)하면 편집기가 그 부분의 원본 줄로 이동합니다.
 - **편집기 색 테마** — Dracula, Solarized, Nord 등 열 가지 색 조합을 고를 수 있습니다.
+- **AI 수정** — 자기 Claude API 키를 연결하면 Claude가 LaTeX 수정안을 냅니다. 바뀌기 전과 후를 비교해 보고, 고른 것만 파일에 적용합니다.
 
 ## 쓰는 법
 
@@ -47,6 +48,19 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 - **PDF → 원본**: 컴파일한 뒤 PDF의 글자를 더블클릭하거나 Ctrl+클릭하면 편집기가 해당 파일의 그 줄을 열고 잠깐 강조합니다. 클릭한 단어가 그 줄에 있으면 단어를 선택합니다. 컴파일 후에 원본을 고쳤다면 줄이 조금 어긋날 수 있으니 다시 컴파일하세요.
 - **편집기 색**: 설정의 **편집기 색**에서 고릅니다. 편집기 영역만 바뀌고 나머지 화면은 밝게/어둡게 테마를 따릅니다.
 
+### AI에게 수정 맡기기
+
+- 위쪽 **AI** 버튼이나 미리보기 칸의 **AI** 탭(`Ctrl+Alt+A`)을 엽니다. 처음에는 Claude API 키를 묻습니다. [Claude Console](https://platform.claude.com/keys/api-keys)에서 만든 키(`sk-ant-…`)를 붙여 넣으면 됩니다.
+- **Claude 구독(Pro·Max)이나 Claude Code 로그인으로는 연결할 수 없습니다.** Anthropic 정책상 다른 앱에서 구독 로그인을 쓸 수 없어서 API 키만 받습니다. 요금은 쓴 만큼 그 Console 계정에 청구되고 구독 요금과는 별개입니다.
+- 키는 그 브라우저에만 저장됩니다("이 브라우저에 기억하기"를 끄면 탭을 닫을 때 지워집니다). TeXDesk의 데이터베이스나 다른 멤버에게 전달되지 않고, 요청은 브라우저에서 Anthropic으로 바로 갑니다.
+- 요청할 때마다 **열려 있는 파일의 내용과 프로젝트의 파일 이름 목록**이 Anthropic으로 전송됩니다. "다른 .tex 파일도 함께 보내기"를 켜면 그 파일들도, "컴파일 메시지 첨부"를 켜면 오류·경고 목록도 함께 갑니다.
+- 편집기에서 일부를 선택하고 요청하면 그 부분만, 선택 없이 요청하면 열려 있는 파일 전체가 대상입니다. 무엇이 대상인지는 입력창 위에 표시됩니다.
+- Claude가 낸 수정안은 하나씩 카드로 뜹니다. 바뀌기 전과 후가 단어 단위로 비교되고, **적용**을 누른 것만 파일에 들어갑니다. **건너뛰기**와 **남은 N개 모두 적용**도 있습니다. 카드의 "수정 N · M줄"을 누르면 편집기가 그 자리를 보여 줍니다.
+- 적용한 수정은 편집기에서 `Ctrl+Z`로 되돌립니다(모두 적용한 것은 한 번에 되돌아갑니다). 수정안이 떠 있는 동안 그 부분을 직접 고치면 카드가 "원문이 바뀌어 적용할 수 없습니다"로 바뀝니다.
+- 읽기 전용 멤버는 수정안을 볼 수만 있고 적용할 수 없습니다.
+- 모델(Opus · Sonnet · Haiku)은 탭 위쪽에서 고릅니다. 입력창 아래에 이 대화에서 쓴 토큰 수와 대략의 금액이 나옵니다. 실제 청구액은 Claude Console에서 확인하세요.
+- Claude는 컴파일을 하거나 PDF·그림을 볼 수 없습니다. 수정이 맞는지는 적용한 뒤 컴파일해서 확인하세요.
+
 ### 단축키
 
 | 동작 | 방법 |
@@ -56,6 +70,7 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 | 굵게 / 기울임 | `Ctrl+B` / `Ctrl+I` |
 | 찾기 / 바꾸기 | `Ctrl+F` |
 | 메모 남기기 | 글자 선택 후 `Ctrl+Alt+M` |
+| AI에게 수정 요청 | `Ctrl+Alt+A` (일부를 선택하고 누르면 그 부분이 대상) |
 | PDF에서 원본 줄로 이동 | PDF 더블클릭 또는 `Ctrl+클릭` |
 | PDF 크기 | 미리보기 위쪽의 ↔(너비 맞춤) · ↕(높이 맞춤) · 돋보기, 또는 배율 글자를 눌러 선택 |
 | 자동완성 | `\` 입력, `\cite{` · `\ref{` · `\includegraphics{` 안에서는 프로젝트의 키·라벨·파일 |
@@ -144,6 +159,10 @@ node tests/schema_test.mjs http://localhost:8175   # 권한 규칙 검사 (가�
 
 그리고 `http://localhost:8173`의 브라우저 콘솔에서 `localStorage.setItem('texdesk.backend', JSON.stringify({url: 'http://localhost:8175'}))`를 실행하면 로컬에서 띄운 편집기가 가짜 서버를 씁니다. 이 설정은 localhost에서 열었을 때만 적용됩니다.
 
+AI 탭을 Claude API 없이(요금 없이) 시험하려면 `node tests/mock_anthropic.mjs 8176`을 띄우고, 브라우저 콘솔에서 `localStorage.setItem('texdesk.ai.baseUrl', JSON.stringify('http://localhost:8176'))`를 실행한 뒤, 그 파일 위쪽에 적힌 `TEST_KEY`(지어낸 값)로 연결합니다. 요청 글에 넣는 단어에 따라 답이 달라집니다(파일 머리말 참고). 이 설정도 localhost에서 열었을 때만 적용됩니다.
+
+`node tests/devserver.mjs 8180`은 이 폴더를 그대로 서비스하면서 여기에 없는 파일(TeX 엔진)을 공개 사이트에서 가져오므로, 엔진을 따로 받지 않고 `http://localhost:8180/#/local`에서 바로 시험할 수 있습니다.
+
 편집기 라이브러리(`lib/`)를 다시 묶으려면: `cd build && npm install && npm run build`
 
 ## 구성
@@ -164,12 +183,14 @@ src/editor.js           CodeMirror 6 편집기, LaTeX 자동완성
 src/pdfview.js          PDF.js 미리보기
 src/preview.js          수식·표·그림 마우스 오버 미리보기
 src/synctex.js          PDF 위치를 원본 줄로 바꾸는 SyncTeX 해석
-lib/                    묶어 둔 서드파티 라이브러리 (CodeMirror, PDF.js, KaTeX, node-diff3, fflate, supabase-js)
+src/ai.js               Claude API 호출 (키 보관, 요청·스트리밍, 수정안을 파일에서 찾기, 대화 상태)
+src/aipanel.js          AI 탭 (키 연결, 대화, 수정안 카드)
+lib/                    묶어 둔 서드파티 라이브러리 (CodeMirror, PDF.js, KaTeX, node-diff3, fflate, supabase-js, Claude SDK)
 vendor/texlyre-busytex  TeX 엔진 JS 래퍼
-tests/                  로컬 가짜 서버와 권한 규칙 검사
+tests/                  로컬 가짜 서버(Supabase, Claude API), 개발용 서버, 권한 규칙 검사
 ```
 
 ## 라이선스
 
 AGPL-3.0-or-later. TeX 엔진으로 [TeXlyre BusyTeX](https://github.com/TeXlyre/texlyre-busytex)(AGPL-3.0)를 사용하며, 이는 [BusyTeX](https://github.com/busytex/busytex)(MIT)에서 파생되었습니다.
-함께 묶인 라이브러리: CodeMirror(MIT), PDF.js(Apache-2.0), KaTeX(MIT, 글꼴은 SIL OFL 1.1), node-diff3(MIT), fflate(MIT), supabase-js(MIT).
+함께 묶인 라이브러리: CodeMirror(MIT), PDF.js(Apache-2.0), KaTeX(MIT, 글꼴은 SIL OFL 1.1), node-diff3(MIT), fflate(MIT), supabase-js(MIT), Claude SDK(`@anthropic-ai/sdk`, Apache-2.0).
