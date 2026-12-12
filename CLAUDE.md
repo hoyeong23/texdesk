@@ -68,8 +68,6 @@ node tests/devserver.mjs 8180           # http://localhost:8180
 
 ## Claude API를 쓰는 기능(AI 패널)에서 지킬 것
 
-AI 패널 파일(`src/ai.js`, `src/aipanel.js`, `lib/anthropic.mjs`, `tests/mock_anthropic.mjs`)은 `ai-panel` 브랜치가 `main`에 합쳐지기 전까지 그 브랜치에만 있습니다. 합친 뒤 이 문단은 지웁니다.
-
 - Claude 구독(Pro·Max, Claude Code 로그인)은 Anthropic 정책상 다른 웹 앱에서 쓸 수 없습니다. 각자 Claude Console에서 만든 **API 키**로만 연결합니다. `sk-ant-oat…`(구독 토큰)과 `sk-ant-admin…` 키는 거절합니다.
 - 키는 그 사람의 브라우저에만 둡니다. Supabase나 다른 서버로 보내지 않습니다.
 - 공식 SDK(`@anthropic-ai/sdk`, `lib/anthropic.mjs`로 묶음)를 씁니다. 이 SDK는 API 키를 `Authorization: Bearer`로, 버전은 `anthropic-version: 2026-10-21`로 보냅니다. `temperature`·`top_p`·`top_k`는 보내면 400입니다.
