@@ -78,7 +78,7 @@ export function createAiPanel(host, hooks) {
   let conversation = new Conversation();
   let busy = false;
   let abort = null;
-  let cards = []; // every edit card on screen, to refresh when the file changes under them
+  let groups = []; // one refresher per set of edit cards on screen, run when the file changes under them
 
   // ---- head
 
@@ -283,6 +283,11 @@ export function createAiPanel(host, hooks) {
       refresh() {
         // An edit waiting for a verdict goes stale when someone rewrites that passage; it comes back if they undo.
         if (edit.state === 'pending' || edit.state === 'stale') edit.state = place().error ? 'stale' : 'pending';
+        // An applied edit that was taken back in the editor (Ctrl+Z) waits for a verdict again: its new text is gone and the old is back.
+        else if (edit.state === 'applied') {
+          const text = hooks.readFile(call.path);
+          if (text != null && (!edit.new || locate(text, edit.new).error === 'missing') && !locate(text, edit.old).error) edit.state = 'pending';
+        }
         const found = edit.state === 'missing' || edit.state === 'skipped' ? { error: true } : place();
         const line = found.error ? null : found.text.slice(0, found.from).split('\n').length;
         clear(where).append(`${t('aiEditNumber', { index: index + 1 })}${line ? ` · ${t('aiLine', { line })}` : ''}`);
@@ -294,7 +299,6 @@ export function createAiPanel(host, hooks) {
         applyButton.disabled = hooks.context().readOnly;
       },
     };
-    cards.push(card);
     return { node, card };
   }
 
@@ -320,6 +324,7 @@ export function createAiPanel(host, hooks) {
     });
     if (hooks.context().readOnly) group.append(el('p', { class: 'hint' }, t('aiReadOnly')));
     turn.edits.append(group);
+    groups.push(refreshGroup);
     refreshGroup();
   }
 
@@ -404,6 +409,7 @@ export function createAiPanel(host, hooks) {
         if (result.calls.length && !hooks.context().readOnly) turn.edits.append(el('p', { class: 'hint ai-undo' }, t('aiUndoHint')));
         const notes = [];
         if (result.truncated) notes.push(t('aiTruncated'));
+        else if (result.unusable) notes.push(t('aiUnusable'));
         if (result.fellBack) notes.push(t('aiFellBack', { model: result.servedBy }));
         if (notes.length) clear(turn.meta).append(notes.join(' '));
         list.scrollTop = list.scrollHeight;
@@ -425,7 +431,7 @@ export function createAiPanel(host, hooks) {
   function reset() {
     if (busy) return;
     conversation = new Conversation();
-    cards = [];
+    groups = [];
     clear(list).append(emptyState());
     showUsage();
     input.focus();
@@ -447,7 +453,7 @@ export function createAiPanel(host, hooks) {
     const report = hooks.issues();
     issuesRow.hidden = !report.text;
     issuesLabel.textContent = t('aiIssues', { errors: report.errors, warnings: report.warnings });
-    for (const card of cards) card.refresh();
+    for (const refreshGroup of groups) refreshGroup();
   }
 
   host.append(head, list, setup, composer);

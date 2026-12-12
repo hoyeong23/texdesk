@@ -268,7 +268,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
           return currentPath === path && editor.path === path;
         },
         applyChanges: (path, changes) => !readOnly && currentPath === path && editor.path === path && editor.applyChanges(changes),
-        show: (path, from, to) => { if (currentPath === path && editor.path === path) editor.selectRange(from, to); },
+        show: (path, from, to) => { if (currentPath === path && editor.path === path) editor.showRange(from, to); },
       });
     }
     showPreviewTab('ai');

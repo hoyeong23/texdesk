@@ -15,7 +15,11 @@
 //   TRUNC     a tool call cut off at max_tokens       SLOW      a slow stream, to try the stop button
 //   anything else: two small edits to the open file (one, inside the selection, if there is one)
 //
-// GET /__test/log returns a summary of every request received; POST /__test/reset empties it.
+// It keeps its own copy of each file from what the app sends (full text first, then <file_update> passages)
+// and rejects an update that does not fit that copy, so a wrong description of a change shows up as a 400.
+//
+// GET /__test/log returns a summary of every request received, with the open file as the mock understands
+// it (`text`) and what the last user message said besides file contents (`briefing`); POST /__test/reset empties it.
 
 import http from 'node:http';
 
@@ -96,23 +100,63 @@ function problem(req, body) {
   return null;
 }
 
-/** What the app has told "Claude" so far: the newest full copy of each file, the selection and the request. */
+/**
+ * Bring this mock's copy of a file up to date from a <file_update>, reading it the way Claude is meant to:
+ * each passage names lines of the current file, what was there and what is there now. Throws when a
+ * passage does not fit the copy, which means the app described the change wrongly.
+ */
+function applyUpdate(text, body) {
+  const lines = text.split('\n');
+  const parts = body.split(/^@@ (lines \d+-\d+|after line \d+) of the current file\n/m);
+  for (let at = 1; at < parts.length; at += 2) {
+    const where = parts[at];
+    const hunk = at + 2 < parts.length ? parts[at + 1].replace(/\n$/, '') : parts[at + 1];
+    const added = '- was: (nothing; new lines)\n';
+    const cut = hunk.lastIndexOf('\n+ now:');
+    let was = [];
+    let rest = hunk.slice(added.length);
+    if (!hunk.startsWith(added)) {
+      if (!hunk.startsWith('- was:\n') || cut < 0) throw new Error(`${where}: unreadable`);
+      was = hunk.slice('- was:\n'.length, cut).split('\n');
+      rest = hunk.slice(cut + 1);
+    }
+    if (rest !== '+ now: (deleted)' && !rest.startsWith('+ now:\n')) throw new Error(`${where}: unreadable`);
+    const now = rest === '+ now: (deleted)' ? [] : rest.slice('+ now:\n'.length).split('\n');
+    const range = /^lines (\d+)-(\d+)$/.exec(where);
+    const start = range ? Number(range[1]) - 1 : Number(/\d+/.exec(where)[0]);
+    if (range ? Number(range[2]) - start !== now.length : now.length > 0) throw new Error(`${where}: the line numbers do not match the ${now.length} lines given`);
+    if (lines.slice(start, start + was.length).join('\n') !== was.join('\n')) throw new Error(`${where}: "was" is not what the earlier copy has at that place`);
+    lines.splice(start, was.length, ...now);
+  }
+  return lines.join('\n');
+}
+
+/** What the app has told "Claude" so far: the current text of each file, the selection and the request. */
 function read(body) {
   const files = new Map();
   let last = '';
   let lastHadError = false;
+  let updateProblem = null;
   for (const message of body.messages) {
     if (message.role !== 'user') continue;
     const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content;
     lastHadError = content.some((block) => block.type === 'tool_result' && block.is_error);
-    last = content.filter((block) => block.type === 'text').map((block) => block.text).join('\n\n');
+    const said = content.filter((block) => block.type === 'text').map((block) => block.text).join('\n\n');
+    if (!said) continue; // only tool results: the app is asking again after edits that did not fit; the request stands
+    last = said;
     for (const match of last.matchAll(/<file path="([^"]+)"[^>]*>\n([\s\S]*?)\n<\/file>/g)) files.set(match[1], match[2]);
+    for (const match of last.matchAll(/<file_update path="([^"]+)">\n[^\n]*\n([\s\S]*?)\n<\/file_update>/g)) {
+      try {
+        if (!files.has(match[1])) throw new Error('no earlier copy of this file was sent');
+        files.set(match[1], applyUpdate(files.get(match[1]), match[2]));
+      } catch (error) { updateProblem = `file_update for ${match[1]}: ${error.message}`; }
+    }
   }
   const open = /The file open in the editor is (.+)\.\n/.exec(`${last}\n`);
   const selection = /<selection path="[^"]+" lines="(\d+)-(\d+)">\n([\s\S]*?)\n<\/selection>/.exec(last);
   const request = (/Request from the author:\n([\s\S]*)$/.exec(last) || [, ''])[1];
   const path = open ? open[1] : [...files.keys()][0];
-  return { path, text: files.get(path) || '', selection: selection ? selection[3] : null, request, lastHadError, hasUpdate: /<file_update /.test(last), briefing: last };
+  return { path, text: files.get(path) || '', files, selection: selection ? selection[3] : null, request, lastHadError, hasUpdate: /<file_update /.test(last), updateProblem, briefing: last };
 }
 
 /** Lines that occur exactly once in the file and are worth editing. */
@@ -155,7 +199,8 @@ function plan(body) {
     };
   }
   const edits = [edit(lines[0], `${lines[0]} % edited by mock`, 'mock: adds a trailing comment')];
-  if (!seen.selection && lines.length > 3) edits.push(edit(lines[3], lines[3].toUpperCase(), 'mock: upper case, to show a word-level diff'));
+  const flipCase = (line) => (line === line.toUpperCase() ? line.toLowerCase() : line.toUpperCase());
+  if (!seen.selection && lines.length > 3) edits.push(edit(lines[3], flipCase(lines[3]), 'mock: other letter case, to show a word-level diff'));
   return { content: [thinking, { type: 'text', text: `Proposing ${edits.length} small edit${edits.length > 1 ? 's' : ''} to \`${seen.path}\`.` }, call(edits)], stop: 'tool_use', slow: word('SLOW') };
 }
 
@@ -217,9 +262,10 @@ http.createServer(async (req, res) => {
     files: [...seen.briefing.matchAll(/<file path="([^"]+)"/g)].map((match) => match[1]), update: seen.hasUpdate, selection: seen.selection ? seen.selection.length : 0,
     issues: /<compile_messages>/.test(seen.briefing), results: (Array.isArray(body.messages.at(-1).content) ? body.messages.at(-1).content : []).filter((block) => block.type === 'tool_result').map((block) => `${block.is_error ? 'error: ' : ''}${String(block.content).slice(0, 140)}`),
     cache: body.cache_control ?? null, thinking: body.thinking ?? null, effort: body.output_config?.effort ?? null, eager: body.tools?.[0]?.eager_input_streaming ?? null,
+    text: seen.text, briefing: seen.briefing.replace(/<file path[\s\S]*?<\/file>/g, '<file …/>').slice(0, 6000),
   };
   log.push(entry);
-  const wrong = problem(req, body);
+  const wrong = problem(req, body) || seen.updateProblem;
   if (wrong) { entry.rejected = wrong; fail(res, 400, 'invalid_request_error', wrong); return; }
   if (seen.request.includes('BETA400') && beta.includes(FALLBACK_BETA)) { entry.rejected = 'beta refused on purpose'; fail(res, 400, 'invalid_request_error', `Unexpected value(s) \`${FALLBACK_BETA}\` for the \`anthropic-beta\` header.`); return; }
   const answer = plan(body);

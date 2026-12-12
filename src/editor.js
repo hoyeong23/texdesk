@@ -13,13 +13,14 @@ import { extensionOf } from './util.js';
 
 const remoteChange = Annotation.define();
 
-// A line lit up for a moment after a jump from the PDF, so the eye finds it.
-const setFlash = StateEffect.define();
+// Lines lit up for a moment after a jump from the PDF or from an AI edit, so the eye finds them.
+const setFlash = StateEffect.define(); // the starts of the lines, or null to clear
+const flashLine = Decoration.line({ class: 'cm-flash-line' });
 const flashField = StateField.define({
   create: () => Decoration.none,
   update(value, transaction) {
     for (const effect of transaction.effects) {
-      if (effect.is(setFlash)) return effect.value == null ? Decoration.none : Decoration.set([Decoration.line({ class: 'cm-flash-line' }).range(effect.value)]);
+      if (effect.is(setFlash)) return effect.value == null ? Decoration.none : Decoration.set(effect.value.map((start) => flashLine.range(start)));
     }
     return transaction.docChanged ? Decoration.none : value;
   },
@@ -406,23 +407,30 @@ export class Editor {
     this._flash(line.from);
   }
 
-  _flash(position) {
-    this.view.dispatch({ effects: setFlash.of(this.view.state.doc.lineAt(position).from) });
+  /** Light up the lines from `from` to `to` for a moment. A passage that ends at a line break does not include the next line. */
+  _flash(from, to = from) {
+    const doc = this.view.state.doc;
+    const end = to > from && doc.sliceString(to - 1, to) === '\n' ? to - 1 : to;
+    const starts = [];
+    for (let number = doc.lineAt(from).number, last = Math.min(doc.lineAt(end).number, number + 400); number <= last; number++) starts.push(doc.line(number).from);
+    this.view.dispatch({ effects: setFlash.of(starts) });
     clearTimeout(this._flashTimer);
     this._flashTimer = setTimeout(() => { this.view.dispatch({ effects: setFlash.of(null) }); }, 1600);
   }
 
-  /** Select a passage of the open file and bring it into view. */
-  selectRange(from, to) {
+  /**
+   * Bring a passage of the open file into view and light it up. The selection is left alone: it is the
+   * author's way of saying what the next AI request is about, and looking at an edit must not change that.
+   */
+  showRange(from, to) {
     const length = this.view.state.doc.length;
-    const anchor = Math.max(0, Math.min(from, length));
-    const head = Math.max(anchor, Math.min(to, length));
-    this.view.dispatch({ selection: { anchor, head }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
-    this._flash(anchor);
+    const start = Math.max(0, Math.min(from, length));
+    this.view.dispatch({ effects: EditorView.scrollIntoView(start, { y: 'center' }) });
+    this._flash(start, Math.max(start, Math.min(to, length)));
   }
 
   /**
-   * Replace passages of the open file in one step (one Ctrl+Z undoes them all), then show the first.
+   * Replace passages of the open file in one step (one Ctrl+Z undoes them all), then light up the first.
    * Positions refer to the text as it is now. Returns false, changing nothing, if they do not fit it
    * or if a passage is not the text the caller expected to replace.
    * @param {{from: number, to: number, insert: string, expect?: string}[]} changes
@@ -434,12 +442,12 @@ export class Editor {
     const fits = sorted.every((change, index) => change.from >= 0 && change.to >= change.from && change.to <= length && (!index || change.from >= sorted[index - 1].to));
     if (!fits || sorted.some((change) => change.expect != null && this.slice(change.from, change.to) !== change.expect)) return false;
     const first = sorted[0];
+    // No selection is set: the author's own selection moves along with the text, as it does when they type.
     this.view.dispatch({
       changes: sorted.map(({ from, to, insert }) => ({ from, to, insert })), userEvent: 'input.ai',
-      selection: { anchor: first.from, head: first.from + first.insert.length },
       effects: EditorView.scrollIntoView(first.from, { y: 'center' }),
     });
-    this._flash(first.from);
+    this._flash(first.from, first.from + first.insert.length);
     return true;
   }
 

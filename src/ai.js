@@ -257,7 +257,9 @@ function userBlocks(conversation, request, context, sent) {
 function echoable(content) {
   const boundary = content.map((block) => block.type).lastIndexOf('fallback');
   if (boundary < 0) return { content, boundary };
-  return { content: content.filter((block, index) => index >= boundary || block.type === 'text'), boundary };
+  const kept = content.filter((block, index) => index >= boundary || block.type === 'text');
+  // The caller tells the blocks of the two models apart by position, so the boundary has to be counted in what is kept.
+  return { content: kept, boundary: kept.map((block) => block.type).lastIndexOf('fallback') };
 }
 
 function readCall(block) {
@@ -332,7 +334,8 @@ function toAiError(error, sdk) {
  * @param {Conversation} conversation
  * @param {{modelId: string, request: string, context: object, readFile: (path: string) => string|null,
  *          signal?: AbortSignal, onEvent?: (event: {type: 'phase', phase: string}|{type: 'text', text: string}|{type: 'progress', chars: number}) => void}} options
- * @returns {Promise<{kind: 'answer', text: string, calls: object[], truncated: boolean, servedBy: string, fellBack: boolean}|{kind: 'refusal', category: string|null}>}
+ * @returns {Promise<{kind: 'answer', text: string, calls: object[], truncated: boolean, unusable: boolean, servedBy: string, fellBack: boolean}|{kind: 'refusal', category: string|null}>}
+ *   `truncated`: the reply ended at the length limit; `unusable`: Claude proposed edits but none could be read.
  */
 export async function ask(conversation, { modelId, request, context, readFile, signal, onEvent = () => {} }) {
   const key = storedKey();
@@ -346,6 +349,7 @@ export async function ask(conversation, { modelId, request, context, readFile, s
   const usage = { ...conversation.usage };
   let plain = conversation.plain || !model.fallbacks;
   let spoken = '';
+  let lastText = '';
   let brokenStreams = 0;
 
   for (let round = 0; ; round++) {
@@ -398,11 +402,14 @@ export async function ask(conversation, { modelId, request, context, readFile, s
     }
 
     const { content, boundary } = echoable(JSON.parse(JSON.stringify(message.content)));
-    const text = content.filter((block) => block.type === 'text').map((block) => block.text).join('\n\n').trim();
+    // What the declined model had begun to say is dropped from view, as it was while streaming; the fallback model answers in full.
+    const text = content.filter((block, index) => block.type === 'text' && index > boundary).map((block) => block.text).join('\n\n').trim();
     const toolUses = content.filter((block, index) => block.type === 'tool_use' && index > boundary);
     const truncated = message.stop_reason === 'max_tokens';
     messages.push({ role: 'assistant', content });
-    if (text) spoken += (spoken ? '\n\n' : '') + text;
+    // When Claude is asked again it may repeat its introduction word for word; once is enough.
+    if (text && text !== lastText) spoken += (spoken ? '\n\n' : '') + text;
+    if (text) lastText = text;
 
     const calls = [];
     const results = [];
@@ -424,7 +431,7 @@ export async function ask(conversation, { modelId, request, context, readFile, s
       conversation.plain = plain;
       conversation.usage = usage;
       onEvent({ type: 'text', text: spoken });
-      return { kind: 'answer', text: spoken, calls: calls.filter((call) => call.edits.length), truncated: truncated && !toolUses.length, servedBy: boundary >= 0 ? content.find((block) => block.type === 'fallback').to.model : message.model, fellBack: boundary >= 0 };
+      return { kind: 'answer', text: spoken, calls: calls.filter((call) => call.edits.length), truncated, unusable: toolUses.length > 0 && !calls.some((call) => call.edits.length), servedBy: boundary >= 0 ? content.find((block) => block.type === 'fallback').to.model : message.model, fellBack: boundary >= 0 };
     };
     if (!faulty || round >= 2) return done();
 
