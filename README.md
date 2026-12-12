@@ -2,6 +2,8 @@
 
 Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub Pages에서, 계정과 논문은 Supabase(무료 요금제)에 저장됩니다.
 
+**우리 연구실용으로 따로 쓰고 싶다면** → [내 TeXDesk 만들기](#내-texdesk-만들기). 템플릿으로 복사해서 자기 Supabase에 연결하면 됩니다.
+
 - **브라우저 안에서 컴파일** — TeX Live 2026(pdfLaTeX · XeLaTeX · LuaLaTeX · BibTeX · Biber)이 WebAssembly로 실행됩니다. 설치할 것이 없습니다.
 - **회원과 프로젝트** — 이메일과 비밀번호로 가입하고, 자기 프로젝트를 만들고, 다른 회원을 초대합니다. 초대받지 않은 사람은 볼 수 없습니다.
 - **함께 편집** — 입력을 멈추면 바로 저장되고, 다른 멤버의 수정은 몇 초 안에 화면에 반영됩니다. 서로 다른 줄의 수정은 자동으로 합쳐집니다.
@@ -74,13 +76,46 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 - **무료 요금제는 자동 백업이 없습니다.** 중요한 논문은 내려받기 → ZIP으로 가끔 받아 두세요.
 - **Supabase는 일주일간 사용이 없으면 프로젝트를 일시정지합니다.** `.github/workflows/keepalive.yml`이 주 2회 접속해서 이를 막습니다. 그래도 정지됐다면 Supabase 대시보드에서 Restore를 누르면 됩니다.
 
-## 직접 설치하기
+## 내 TeXDesk 만들기
 
-1. [Supabase](https://supabase.com)에서 프로젝트를 만듭니다.
-2. SQL Editor에 [`supabase/schema.sql`](supabase/schema.sql) 전체를 붙여 넣고 실행한 뒤, [`supabase/live.sql`](supabase/live.sql)(메모와 접속자 표시)도 같은 방법으로 실행합니다. 둘 다 다시 실행해도 안전합니다.
-3. Authentication → Sign In / Providers → User Signups에서 **Confirm email**을 끕니다.
-4. [`config.js`](config.js)에 Project URL과 publishable(anon) 키를 넣습니다. 둘 다 공개되어도 되는 값입니다. `service_role`(secret) 키는 절대 넣지 마세요.
-5. 이 저장소를 GitHub에 올리고 Settings → Pages → Source를 **GitHub Actions**로 바꾸면 `main` 브랜치에 push할 때마다 배포됩니다. TeX 엔진(약 520 MB 압축 파일)은 git에 넣지 않고 배포 워크플로가 내려받습니다.
+무료 Supabase 하나를 여러 연구실이 같이 쓰면 금방 용량이 찹니다. 이 저장소는 템플릿이라, 누구나 **자기 GitHub와 자기 Supabase로 따로** 띄울 수 있습니다. 비용은 들지 않고 코드를 고칠 필요도 없습니다. 약 10분 걸립니다.
+
+**1. 저장소 복사** — 이 저장소 위쪽의 **Use this template → Create a new repository**를 누릅니다. 공개(Public)로 만드세요. 무료 계정의 GitHub Pages는 공개 저장소에서만 됩니다.
+
+**2. Supabase 프로젝트 만들기** — [supabase.com](https://supabase.com)에 가입하고 New project를 만듭니다(무료 요금제, 지역은 Seoul 권장).
+
+**3. 데이터베이스 준비** — Supabase 대시보드 → **SQL Editor**에서
+1. [`supabase/schema.sql`](supabase/schema.sql) 내용을 전부 붙여 넣고 Run,
+2. 이어서 [`supabase/live.sql`](supabase/live.sql)(메모와 접속자 표시)도 같은 방법으로 Run 합니다.
+
+둘 다 여러 번 실행해도 안전합니다.
+
+**4. 이메일 확인 끄기** — Authentication → Sign In / Providers → User Signups에서 **Confirm email**을 끕니다.
+
+**5. 키 두 개 복사** — Supabase 왼쪽 아래 톱니바퀴(Project Settings)에서
+- **API Keys** → Publishable key의 **`sb_publishable_...`** 값 (예전 화면에서는 `anon` `public` 키)
+- **Data API** → **API URL** (`https://xxxx.supabase.co/rest/v1/`. 끝의 `/rest/v1/`은 붙은 채로 넣어도 됩니다)
+
+를 복사합니다. 둘 다 공개되어도 되는 값입니다. **`service_role` / secret 키는 어디에도 넣지 마세요.**
+
+**6. GitHub에 키 넣기** — 1번에서 만든 내 저장소 → Settings → Secrets and variables → Actions → **Variables** 탭 → New repository variable로 두 개를 만듭니다.
+
+| Name | Value |
+| --- | --- |
+| `SUPABASE_URL` | API URL (Project URL) |
+| `SUPABASE_KEY` | publishable 키 |
+
+(Secrets가 아니라 **Variables** 탭입니다.)
+
+**7. 배포 켜기** — Settings → Pages → Source를 **GitHub Actions**로 바꿉니다. 그다음 Actions 탭 → **Deploy to GitHub Pages** → Run workflow를 누릅니다(저장소를 만들 때 자동으로 돈 첫 배포는 이 설정 전이라 실패해 있을 수 있는데, 무시해도 됩니다). 2~3분 뒤 `https://<내 아이디>.github.io/<저장소 이름>/`에서 열립니다.
+
+**8. 첫 가입** — 사이트에서 가장 먼저 가입한 사람이 관리자가 됩니다. 위의 [가입](#가입) 순서대로 가입 코드를 정하고 사람들을 부르면 됩니다.
+
+이후 `main`에 push할 때마다 자동으로 다시 배포됩니다. 일주일 넘게 안 써도 Supabase가 멈추지 않도록 keepalive 워크플로가 같은 변수를 써서 주 2회 접속합니다.
+
+> 원본 저장소의 개선 사항을 받아 오려면, 내 저장소에서 원본을 remote로 추가해 병합하면 됩니다: `git remote add upstream https://github.com/hoyeong23/texdesk.git` → `git pull upstream main`. 데이터베이스가 바뀐 경우에는 `schema.sql`·`live.sql`을 SQL Editor에서 다시 실행하세요.
+
+TeX 엔진(약 520 MB 압축 파일)은 git에 넣지 않고 배포 워크플로가 내려받습니다.
 
 ### 보안 구조
 
@@ -96,6 +131,8 @@ tar -xzf engine.tar.gz -C vendor && rm engine.tar.gz
 python -m http.server 8173
 # http://localhost:8173 을 엽니다
 ```
+
+로컬에서 실제 Supabase에 붙이려면 `config.js`에 URL과 publishable 키를 적으면 됩니다. 이 변경은 커밋하지 마세요(`git update-index --skip-worktree config.js`로 git이 무시하게 할 수 있습니다).
 
 실제 Supabase 대신 로컬 가짜 서버로 시험하려면:
 
@@ -113,7 +150,7 @@ node tests/schema_test.mjs http://localhost:8175   # 권한 규칙 검사 (가�
 
 ```
 index.html, css/        화면
-config.js               Supabase 프로젝트 주소와 공개 키
+config.js               Supabase 프로젝트 주소와 공개 키 (저장소에서는 비워 두고, 배포 때 저장소 변수로 채움)
 supabase/schema.sql     데이터베이스 표, 권한 검사 함수, 그림 저장소 규칙
 supabase/live.sql       메모와 접속자 위치 (schema.sql 다음에 실행)
 src/main.js             라우팅, 로그인·회원가입, 프로젝트 목록
