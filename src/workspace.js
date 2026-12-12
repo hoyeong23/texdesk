@@ -4,6 +4,7 @@ import { strToU8, zipSync } from '../lib/vendor.js';
 import { Compiler, ENGINES, REMOTE_ENDPOINT } from './compiler.js';
 import { Editor } from './editor.js';
 import { openAccount } from './account.js';
+import { createAiPanel } from './aipanel.js';
 import { downloadObject, historyItem, inviteMember, projectHistory, projectInfo, removeMember } from './backend.js';
 import { getLanguage, setLanguage, t } from './i18n.js';
 import { createLive } from './live.js';
@@ -44,6 +45,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   const collapsed = new Set(projectPrefs.collapsed || []);
   const readOnly = !project.local && !project.canWrite;
   let live = null; // comments and co-authors' cursors; not in the browser-only demo
+  let ai = null;   // the AI tab, built the first time it is opened
 
   project.autosave = () => pref('autosave', true);
 
@@ -92,6 +94,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     el('div', { class: 'topbar-right' },
       peersEl,
       el('div', { class: 'btn-group' }, compileButton, compileMenuButton),
+      el('button', { class: 'btn', type: 'button', title: `${t('aiOpen')} (Ctrl+Alt+A)`, onclick: () => openAi() }, icon(ICONS.spark, 15), el('span', { class: 'btn-text' }, t('aiTab'))),
       project.local ? null : el('button', { class: 'btn', type: 'button', onclick: () => openShare() }, icon(ICONS.users, 15), el('span', { class: 'btn-text' }, t('share'))),
       project.local ? null : el('button', { class: 'btn', type: 'button', title: `${t('comments')} (Ctrl+Alt+M: ${t('addComment')})`, onclick: () => { if (live) live.openList(); } }, icon(ICONS.comment, 15), el('span', { class: 'btn-text' }, t('comments')), commentCount),
       project.local ? null : el('button', { class: 'btn', type: 'button', onclick: () => openHistory() }, icon(ICONS.history, 15), el('span', { class: 'btn-text' }, t('history'))),
@@ -119,22 +122,25 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   const pdfTab = el('button', { class: 'tab active', type: 'button', role: 'tab', onclick: () => showPreviewTab('pdf') }, 'PDF');
   const logCount = el('span', { class: 'tab-count', hidden: true });
   const logTab = el('button', { class: 'tab', type: 'button', role: 'tab', onclick: () => showPreviewTab('log') }, t('log'), logCount);
+  const aiTab = el('button', { class: 'tab', type: 'button', role: 'tab', title: `${t('aiOpen')} (Ctrl+Alt+A)`, onclick: () => openAi() }, icon(ICONS.spark, 13), t('aiTab'));
   const zoomLabel = el('button', { class: 'zoom-label', type: 'button', title: t('zoomMenu'), 'aria-label': t('zoomMenu'), onclick: () => openZoomMenu() }, t('fitWidth'));
   const fitWidthButton = el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('fitWidth'), title: t('fitWidth'), onclick: () => pdf.setFit('width') }, icon(ICONS.fitWidth));
   const fitHeightButton = el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('fitHeight'), title: t('fitHeight'), onclick: () => pdf.setFit('height') }, icon(ICONS.fitHeight));
   const pdfHost = el('div', { class: 'pdf-host' });
   const logHost = el('div', { class: 'log-host', hidden: true });
+  const aiHost = el('div', { class: 'ai-host', hidden: true });
   const emptyPreview = el('div', { class: 'preview-empty' }, el('p', {}, t('previewEmpty')), el('p', { class: 'hint' }, 'Ctrl + Enter'));
   const stageBanner = el('div', { class: 'stage-banner', hidden: true });
+  const pdfTools = el('div', { class: 'pane-tools' },
+    el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('zoomOut'), title: t('zoomOut'), onclick: () => pdf.zoomOut() }, icon(ICONS.zoomOut)),
+    zoomLabel,
+    el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('zoomIn'), title: t('zoomIn'), onclick: () => pdf.zoomIn() }, icon(ICONS.zoomIn)),
+    fitWidthButton, fitHeightButton);
   const previewPane = el('section', { class: 'preview-pane' },
     el('div', { class: 'pane-head' },
-      el('div', { class: 'tabs', role: 'tablist' }, pdfTab, logTab),
-      el('div', { class: 'pane-tools' },
-        el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('zoomOut'), title: t('zoomOut'), onclick: () => pdf.zoomOut() }, icon(ICONS.zoomOut)),
-        zoomLabel,
-        el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('zoomIn'), title: t('zoomIn'), onclick: () => pdf.zoomIn() }, icon(ICONS.zoomIn)),
-        fitWidthButton, fitHeightButton)),
-    el('div', { class: 'preview-body' }, pdfHost, logHost, emptyPreview, stageBanner));
+      el('div', { class: 'tabs', role: 'tablist' }, pdfTab, logTab, aiTab),
+      pdfTools),
+    el('div', { class: 'preview-body' }, pdfHost, logHost, aiHost, emptyPreview, stageBanner));
 
   const sidebarGutter = el('div', { class: 'gutter', role: 'separator', 'aria-orientation': 'vertical' });
   const previewGutter = el('div', { class: 'gutter', role: 'separator', 'aria-orientation': 'vertical' });
@@ -149,9 +155,11 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       completionData = null;
       markDirtyRow(path);
       if (live) live.onDocChanged(!!(info && info.remote));
+      refreshAi();
       if (pref('autocompile', false)) autoCompile();
     },
-    onSelection: () => { if (live) live.onSelection(); },
+    onSelection: () => { if (live) live.onSelection(); refreshAi(); },
+    onAskAi: () => openAi(),
     onCommentClick: (id) => { if (live) live.openThread(id); },
     onAddComment: () => { if (live) live.startNew(); },
     onSave: () => saveAndCompile(),
@@ -213,6 +221,59 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   if (!sharedCompiler) sharedCompiler = new Compiler();
   sharedCompiler.onStage = (stage) => showStage(stage);
   const autoCompile = debounce(() => compile(), 2500);
+
+  // ------------------------------------------------------------ AI: Claude reads the open file and proposes edits
+
+  const refreshAi = debounce(() => { if (ai) ai.refresh(); }, 150);
+  const textOf = (path) => {
+    const file = path ? project.get(path) : null;
+    if (!file || file.binary) return null;
+    return path === currentPath && editor.path === path ? editor.text() : (file.text || '');
+  };
+
+  function openAi() {
+    if (!ai) {
+      ai = createAiPanel(aiHost, {
+        context: () => {
+          const text = textOf(currentPath);
+          let selection = null;
+          if (text != null && editor.path === currentPath) {
+            const range = editor.selection();
+            if (!range.empty) {
+              // A selection that ends at the start of a line does not include that line.
+              const last = editor.slice(range.to - 1, range.to) === '\n' ? range.to - 1 : range.to;
+              selection = { fromLine: editor.lineOf(range.from), toLine: editor.lineOf(Math.max(range.from, last)), text: editor.slice(range.from, range.to) };
+            }
+          }
+          return { files: project.listFiles().map((file) => file.path), main: mainFile(), open: text == null ? null : { path: currentPath, text }, selection, readOnly };
+        },
+        readFile: textOf,
+        otherSources: () => project.listFiles()
+          .filter((file) => !file.binary && /\.tex$/i.test(file.path) && file.path !== currentPath && (file.text || '').length < 400000)
+          .map((file) => ({ path: file.path, text: file.text || '' })),
+        issues: () => {
+          const shown = issues.filter((issue) => issue.severity !== 'info');
+          const lines = shown.map((issue) => `${issue.severity}: ${issue.file ? `${issue.file}${issue.line ? `:${issue.line}` : ''}: ` : ''}${issue.message}`);
+          const tail = rawLog && shown.some((issue) => issue.severity === 'error') ? `\n\nEnd of the compiler log:\n${rawLog.slice(-4000)}` : '';
+          return {
+            text: lines.length ? `${lines.join('\n')}${tail}` : '',
+            errors: shown.filter((issue) => issue.severity === 'error').length,
+            warnings: shown.filter((issue) => issue.severity === 'warning').length,
+          };
+        },
+        // Positions are counted in the editor's copy of a file, so the file is opened before anything is located in it.
+        open: (path) => {
+          if (textOf(path) == null) return false;
+          if (path !== currentPath) openFile(path);
+          return currentPath === path && editor.path === path;
+        },
+        applyChanges: (path, changes) => !readOnly && currentPath === path && editor.path === path && editor.applyChanges(changes),
+        show: (path, from, to) => { if (currentPath === path && editor.path === path) editor.selectRange(from, to); },
+      });
+    }
+    showPreviewTab('ai');
+    ai.focus();
+  }
 
   // ------------------------------------------------------------ layout: resizable panes
 
@@ -512,6 +573,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     }
     renderTree();
     if (live) live.onFileOpened();
+    refreshAi();
   }
 
   function projectData() {
@@ -589,14 +651,16 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
         await pdf.show(result.pdf);
       }
       const errors = issues.filter((issue) => issue.severity === 'error').length;
-      if (!result.success || errors) showPreviewTab('log');
+      if (previewTab === 'ai') { /* stay with the conversation; the log tab shows the count */ }
+      else if (!result.success || errors) showPreviewTab('log');
       else if (previewTab === 'log' && !issues.some((issue) => issue.severity === 'warning')) showPreviewTab('pdf');
     } catch (error) {
       issues = [{ severity: 'error', message: String(error && error.message ? error.message : error), file: null, line: null }];
       rawLog = String(error && error.stack ? error.stack : error);
       renderLog({ ms: 0 });
-      showPreviewTab('log');
+      if (previewTab !== 'ai') showPreviewTab('log');
     } finally {
+      refreshAi();
       compiling = false;
       stageBanner.hidden = true;
       compileButton.classList.remove('busy');
@@ -609,10 +673,14 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     previewTab = tab;
     pdfTab.classList.toggle('active', tab === 'pdf');
     logTab.classList.toggle('active', tab === 'log');
+    aiTab.classList.toggle('active', tab === 'ai');
     pdfTab.setAttribute('aria-selected', String(tab === 'pdf'));
     logTab.setAttribute('aria-selected', String(tab === 'log'));
+    aiTab.setAttribute('aria-selected', String(tab === 'ai'));
     pdfHost.hidden = tab !== 'pdf';
     logHost.hidden = tab !== 'log';
+    aiHost.hidden = tab !== 'ai';
+    pdfTools.hidden = tab === 'ai';
     emptyPreview.hidden = tab !== 'pdf' || !!lastPdf;
   }
 
@@ -900,7 +968,8 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   project.addEventListener('access-lost', onAccessLost);
 
   const onKeydown = (event) => {
-    if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    if (event.defaultPrevented || !(event.ctrlKey || event.metaKey)) return;
+    if (event.altKey) { if (event.code === 'KeyA') { event.preventDefault(); openAi(); } return; }
     if (event.key === 's' || event.key === 'S') { event.preventDefault(); saveAndCompile(); }
     else if (event.key === 'Enter') { event.preventDefault(); compile(); }
   };
@@ -918,6 +987,8 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   return {
     destroy() {
       if (live) live.destroy();
+      if (ai) ai.destroy();
+      refreshAi.cancel();
       autoCompile.cancel();
       project.removeEventListener('status', onStatus);
       project.removeEventListener('tree', onTree);

@@ -285,7 +285,7 @@ export class Editor {
    *          onSelection?: () => void, onCommentClick?: (id: string) => void, onAddComment?: () => void}} hooks
    */
   constructor(parent, hooks) {
-    this.hooks = { onSelection: () => {}, onCommentClick: () => {}, onAddComment: () => {}, getPreviewContext: () => ({ sources: [], folders: [], getFile: () => null }), ...hooks };
+    this.hooks = { onSelection: () => {}, onCommentClick: () => {}, onAddComment: () => {}, onAskAi: () => {}, getPreviewContext: () => ({ sources: [], folders: [], getFile: () => null }), ...hooks };
     this._flashTimer = null;
     this.states = new Map();
     this.path = null;
@@ -315,6 +315,7 @@ export class Editor {
         { key: 'Mod-b', preventDefault: true, run: wrapSelection('\\textbf{', '}') },
         { key: 'Mod-i', preventDefault: true, run: wrapSelection('\\textit{', '}') },
         { key: 'Mod-Alt-m', preventDefault: true, run: () => { this.hooks.onAddComment(); return true; } },
+        { key: 'Mod-Alt-a', preventDefault: true, run: () => { this.hooks.onAskAi(); return true; } },
         ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab,
       ]),
       EditorView.updateListener.of((update) => {
@@ -400,10 +401,46 @@ export class Editor {
         }
       }
     }
-    this.view.dispatch({ selection, effects: [EditorView.scrollIntoView(selection.anchor, { y: 'center' }), setFlash.of(line.from)] });
+    this.view.dispatch({ selection, effects: EditorView.scrollIntoView(selection.anchor, { y: 'center' }) });
     this.view.focus();
+    this._flash(line.from);
+  }
+
+  _flash(position) {
+    this.view.dispatch({ effects: setFlash.of(this.view.state.doc.lineAt(position).from) });
     clearTimeout(this._flashTimer);
     this._flashTimer = setTimeout(() => { this.view.dispatch({ effects: setFlash.of(null) }); }, 1600);
+  }
+
+  /** Select a passage of the open file and bring it into view. */
+  selectRange(from, to) {
+    const length = this.view.state.doc.length;
+    const anchor = Math.max(0, Math.min(from, length));
+    const head = Math.max(anchor, Math.min(to, length));
+    this.view.dispatch({ selection: { anchor, head }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
+    this._flash(anchor);
+  }
+
+  /**
+   * Replace passages of the open file in one step (one Ctrl+Z undoes them all), then show the first.
+   * Positions refer to the text as it is now. Returns false, changing nothing, if they do not fit it
+   * or if a passage is not the text the caller expected to replace.
+   * @param {{from: number, to: number, insert: string, expect?: string}[]} changes
+   */
+  applyChanges(changes) {
+    if (!this.path || !changes.length || this.view.state.readOnly) return false;
+    const length = this.view.state.doc.length;
+    const sorted = [...changes].sort((a, b) => a.from - b.from);
+    const fits = sorted.every((change, index) => change.from >= 0 && change.to >= change.from && change.to <= length && (!index || change.from >= sorted[index - 1].to));
+    if (!fits || sorted.some((change) => change.expect != null && this.slice(change.from, change.to) !== change.expect)) return false;
+    const first = sorted[0];
+    this.view.dispatch({
+      changes: sorted.map(({ from, to, insert }) => ({ from, to, insert })), userEvent: 'input.ai',
+      selection: { anchor: first.from, head: first.from + first.insert.length },
+      effects: EditorView.scrollIntoView(first.from, { y: 'center' }),
+    });
+    this._flash(first.from);
+    return true;
   }
 
   /** Mark compile errors and warnings in the gutter of the open file. */
