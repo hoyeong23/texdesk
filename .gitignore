@@ -1,0 +1,4 @@
+# TeX engine binaries (~700 MB): downloaded by the deploy workflow, or by hand for local use (see README)
+vendor/busytex/
+build/node_modules/
+__pycache__/
