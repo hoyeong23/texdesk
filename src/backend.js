@@ -130,6 +130,8 @@ export async function changePassword(password) {
 export const setName = (name) => rpc('tex_set_name', { p_name: name });
 export const adminInfo = () => rpc('tex_admin_info');
 export const setSignupCode = (code) => rpc('tex_admin_set_code', { p_code: code });
+/** Bytes used in the database and in Storage (administrator only; needs supabase/live.sql). */
+export const adminUsage = () => rpc('tex_admin_usage');
 
 // ---------------------------------------------------------------- projects and members
 

@@ -1,4 +1,4 @@
--- TeXDesk: comments on selected text, and who is in a project right now.
+-- TeXDesk: comments on selected text, who is in a project right now, and the administrator's usage figures.
 -- Run this after schema.sql (Supabase > SQL Editor > paste > Run). It is safe to run again.
 --
 -- Same security model as schema.sql: row level security with no policies, so the tables are only
@@ -173,6 +173,28 @@ begin
   update public.tex_projects set comment_rev = comment_rev + 1 where id = v_item.project_id;
 end $$;
 
+-- ------------------------------------------------------------------ how much room is used (administrator only)
+
+-- database_bytes is what Supabase counts against the database limit. Figures and other binary files
+-- live in Storage; every distinct file ever saved is still there, so the history is counted too.
+create or replace function public.tex_admin_usage() returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not exists (select 1 from public.tex_profiles where id = auth.uid() and is_admin) then raise exception 'tex_admin_only'; end if;
+  return jsonb_build_object(
+    'database_bytes', pg_database_size(current_database()),
+    'text_bytes', (select coalesce(sum(f.size), 0) from public.tex_files f where f.content is not null),
+    'history_bytes', (select coalesce(sum(octet_length(h.content)), 0) from public.tex_history h where h.content is not null),
+    'storage_bytes', (
+      select coalesce(sum(o.size), 0) from (
+        select f.project_id, f.sha, max(f.size) as size from public.tex_files f where f.content is null group by 1, 2
+        union
+        select h.project_id, h.sha, max(h.size) from public.tex_history h where not h.is_text and h.sha is not null group by 1, 2
+      ) o),
+    'projects', (select count(*) from public.tex_projects),
+    'members', (select count(*) from public.tex_profiles));
+end $$;
+
 -- ------------------------------------------------------------------ who may call what
 
 do $$
@@ -182,7 +204,7 @@ begin
   for v_fn in
     select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public'
-      and p.proname in ('tex_pulse', 'tex_leave', 'tex_comments', 'tex_add_comment', 'tex_resolve_comment', 'tex_delete_comment', 'tex_anchor_comment')
+      and p.proname in ('tex_pulse', 'tex_leave', 'tex_comments', 'tex_add_comment', 'tex_resolve_comment', 'tex_delete_comment', 'tex_anchor_comment', 'tex_admin_usage')
   loop
     execute format('revoke all on function %s from public, anon', v_fn);
     execute format('grant execute on function %s to authenticated', v_fn);

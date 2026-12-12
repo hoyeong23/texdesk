@@ -158,6 +158,11 @@ await rpc(carol, 'tex_leave', { p_project: project });
 check('after leaving the editor nobody is shown', (await rpc(alice, 'tex_pulse', { p_project: project })).data.peers.length === 0);
 await rpc(carol, 'tex_pulse', { p_project: project, p_path: 'notes.tex' });
 
+// --- usage figures for the administrator (supabase/live.sql)
+r = await rpc(alice, 'tex_admin_usage');
+check('administrator sees usage', r.data && r.data.database_bytes > 0 && r.data.storage_bytes === 9 && r.data.text_bytes === 2 && r.data.history_bytes > 0 && r.data.projects === 1 && r.data.members === 4, r.error || JSON.stringify(r.data));
+check('others cannot see usage', (await rpc(bob, 'tex_admin_usage')).error === 'tex_admin_only');
+
 // --- membership changes
 check('editor cannot remove others', (await rpc(bob, 'tex_remove_member', { p_project: project, p_user: (await rpc(carol, 'tex_me')).data.id })).error === 'tex_owner_only');
 check('owner cannot leave', (await rpc(alice, 'tex_remove_member', { p_project: project, p_user: (await rpc(alice, 'tex_me')).data.id })).error === 'tex_is_owner');

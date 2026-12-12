@@ -68,6 +68,12 @@ const STRINGS = {
   fitHeight: ['높이 맞춤', 'Fit height'],
   zoomMenu: ['확대 비율', 'Zoom level'],
 
+  usageTitle: ['사용량 (무료 요금제 한도 기준)', 'Usage (against the free plan limits)'],
+  usageDatabase: ['데이터베이스 (글, 변경 기록, 메모)', 'Database (text, history, comments)'],
+  usageStorage: ['파일 저장소 (그림 등)', 'File storage (figures etc.)'],
+  usageOf: ['{used} / {limit} · 남은 용량 {left}', '{used} of {limit} · {left} left'],
+  usageNote: ['프로젝트 {projects}개 · 회원 {members}명. 데이터베이스 수치에는 Supabase가 기본으로 쓰는 공간이 포함됩니다. 그중 현재 글 {text}, 변경 기록 {history}.', '{projects} projects · {members} members. The database figure includes what Supabase itself uses. Of it, current text is {text} and history {history}.'],
+
   // ---- comments and presence
   comments: ['메모', 'Comments'],
   addComment: ['메모 남기기', 'Add comment'],

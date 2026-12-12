@@ -1,9 +1,13 @@
 // Error messages and the account dialog (name, password, and for the administrator the sign-up code).
 
-import { adminInfo, changePassword, setName, setSignupCode } from './backend.js';
+import { adminInfo, adminUsage, changePassword, isMissingFunction, setName, setSignupCode } from './backend.js';
 import { t } from './i18n.js';
 import { modal, toast } from './ui.js';
-import { el } from './util.js';
+import { el, formatBytes } from './util.js';
+
+// What Supabase's free plan allows; shown next to the measured use so the administrator can see the room left.
+const FREE_DATABASE_BYTES = 500 * 1024 * 1024;
+const FREE_STORAGE_BYTES = 1024 * 1024 * 1024;
 
 const ERROR_KEYS = {
   offline: 'errNetwork',
@@ -58,6 +62,7 @@ export function openAccount(user, { onLogout, onChange = () => {} }) {
   };
 
   const adminBox = el('div', { class: 'admin-box' });
+  const usageBox = el('div', { class: 'usage' });
   const dialog = modal({
     title: t('account'),
     body: [
@@ -81,6 +86,7 @@ export function openAccount(user, { onLogout, onChange = () => {} }) {
         }, t('passwordChanged')),
       }, t('save'))),
       adminBox,
+      usageBox,
     ],
     actions: [
       { label: t('logout'), run: () => { onLogout(); } },
@@ -89,6 +95,22 @@ export function openAccount(user, { onLogout, onChange = () => {} }) {
   });
 
   if (user.is_admin) {
+    const meter = (label, used, limit) => el('div', { class: 'usage-row' },
+      el('div', { class: 'usage-head' }, el('span', {}, label),
+        el('span', { class: 'usage-figures' }, t('usageOf', { used: formatBytes(used), limit: formatBytes(limit), left: formatBytes(Math.max(0, limit - used)) }))),
+      el('div', { class: 'progress' }, el('div', { class: `progress-bar ${used / limit > 0.8 ? 'progress-warn' : ''}`, style: { width: `${Math.min(100, Math.max(1, (used / limit) * 100)).toFixed(1)}%` } })));
+    adminUsage().then((usage) => {
+      usageBox.append(
+        el('h3', { class: 'section-title' }, t('usageTitle')),
+        meter(t('usageDatabase'), usage.database_bytes, FREE_DATABASE_BYTES),
+        meter(t('usageStorage'), usage.storage_bytes, FREE_STORAGE_BYTES),
+        el('p', { class: 'hint' }, t('usageNote', {
+          projects: usage.projects, members: usage.members, text: formatBytes(usage.text_bytes), history: formatBytes(usage.history_bytes),
+        })));
+    }, (error) => {
+      usageBox.append(el('h3', { class: 'section-title' }, t('usageTitle')),
+        el('p', { class: 'hint' }, isMissingFunction(error) ? t('liveMissing') : describeError(error)));
+    });
     adminInfo().then((info) => {
       const codeInput = el('input', { class: 'input', type: 'text', maxlength: '100', value: info.signup_code, spellcheck: 'false', autocomplete: 'off', 'aria-label': t('signupCode') });
       const formatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
