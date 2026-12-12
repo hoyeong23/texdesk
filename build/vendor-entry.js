@@ -17,3 +17,4 @@ export { stex } from '@codemirror/legacy-modes/mode/stex';
 export { tags } from '@lezer/highlight';
 export { diff3Merge, diffIndices } from 'node-diff3';
 export { zipSync, strToU8 } from 'fflate';
+export { createClient } from '@supabase/supabase-js';

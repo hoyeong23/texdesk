@@ -1,48 +1,29 @@
 # TeXDesk
 
-GitHub 저장소를 그대로 쓰는 브라우저용 LaTeX 편집기입니다. 서버 없이 GitHub Pages 위에서 동작합니다.
+Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub Pages에서, 계정과 논문은 Supabase(무료 요금제)에 저장됩니다.
 
-- **브라우저 안에서 컴파일** — TeX Live 2026(pdfLaTeX · XeLaTeX · LuaLaTeX · BibTeX · Biber)이 WebAssembly로 실행됩니다. 논문은 어디에도 업로드되지 않습니다.
-- **GitHub가 저장소** — 편집 내용은 몇 초 뒤 자동으로 커밋됩니다. 모든 버전이 GitHub 기록에 남습니다.
-- **링크로 공동 작업** — 초대 링크를 받은 공저자는 계정이나 토큰 없이 바로 편집합니다. 공저자의 커밋은 5초 간격으로 확인해 화면에 반영합니다. 서로 다른 줄의 수정은 자동으로 합쳐집니다.
+- **브라우저 안에서 컴파일** — TeX Live 2026(pdfLaTeX · XeLaTeX · LuaLaTeX · BibTeX · Biber)이 WebAssembly로 실행됩니다. 설치할 것이 없습니다.
+- **회원과 프로젝트** — 이메일과 비밀번호로 가입하고, 자기 프로젝트를 만들고, 다른 회원을 초대합니다. 초대받지 않은 사람은 볼 수 없습니다.
+- **함께 편집** — 입력을 멈추면 바로 저장되고, 다른 멤버의 수정은 몇 초 안에 화면에 반영됩니다. 서로 다른 줄의 수정은 자동으로 합쳐집니다.
+- **변경 기록** — 파일별 이전 버전을 보고 되돌릴 수 있습니다.
 
-## 논문 프로젝트 시작하기
+## 쓰는 법
 
-1. GitHub에서 **비공개(Private)** 저장소를 하나 만듭니다. (논문 1편 = 저장소 1개)
-2. 이 사이트를 열고 GitHub 토큰으로 연결한 뒤, 저장소를 선택합니다. 빈 저장소라면 기본 템플릿을 넣어 줍니다.
-3. `공유` 버튼에서 **초대 링크**를 만들어 공저자에게 보냅니다.
+### 가입
 
-### 초대 링크 (공저자는 계정·토큰이 필요 없습니다)
+1. 사이트를 열고 회원가입을 합니다. **가장 먼저 가입한 사람이 관리자**가 됩니다.
+2. 관리자는 오른쪽 위 자기 이름을 눌러 **가입 코드**를 정합니다. 이 코드를 아는 사람만 가입할 수 있습니다. 비워 두면 새 가입이 막힙니다.
+3. 연구실 인원에게 사이트 주소와 가입 코드를 알려 줍니다.
 
-저장소 주인이 **그 저장소 하나에만** 쓸 수 있는 토큰을 만들어 `공유` 창에 붙여 넣으면, 토큰이 담긴 링크가 만들어집니다.
-공저자는 링크를 열고 이름만 입력하면 바로 편집할 수 있습니다. GitHub 계정도, 저장소 초대도 필요 없습니다.
+비밀번호를 잊었을 때 메일로 재설정하는 기능은 없습니다(무료 요금제는 메일 발송이 제한됩니다). 관리자가 Supabase 대시보드 → Authentication → Users에서 해당 계정을 지우면 같은 이메일로 다시 가입할 수 있습니다. 그 사람이 주인인 프로젝트는 지우기 전에 ZIP으로 내려받아 두세요.
 
-- 토큰 만들기: GitHub → Settings → Developer settings → Fine-grained tokens → Repository access에서 **Only select repositories**로 논문 저장소만 선택 → Permissions → **Contents: Read and write**. (`공유` 창의 "토큰 만들기" 링크가 이 화면을 채워서 열어 줍니다.)
-- **링크가 곧 열쇠입니다.** 링크를 가진 사람은 누구나 그 저장소를 읽고 고칠 수 있습니다. 다른 저장소에는 접근할 수 없습니다.
-- 비밀번호를 정하면 토큰이 암호화되어 링크에 담기고, 링크와 비밀번호가 둘 다 있어야 열립니다. 비밀번호는 링크와 다른 경로로 전달하세요.
-- 링크를 무효로 하려면 GitHub에서 그 토큰을 삭제하면 됩니다. 토큰이 만료되면 새 토큰으로 링크를 다시 만듭니다.
-- 커밋은 토큰 주인의 계정으로 올라가지만, 작성자(author)에는 공저자가 입력한 이름이 기록됩니다.
-- 계정의 모든 저장소에 접근할 수 있는 classic 토큰(`ghp_…`)은 초대 링크에 넣을 수 없도록 막아 두었습니다.
+### 프로젝트와 초대
 
-토큰은 주소의 `#` 뒷부분에 들어가므로 서버로 전송되지 않고, 열린 뒤에는 주소창에서 지워져 브라우저의 localStorage에만 남습니다.
+- **새 프로젝트**를 누르면 기본 논문 템플릿으로 시작합니다. 기존 파일은 파일 목록에 끌어다 놓으면 올라갑니다.
+- 편집 화면의 **공유** 버튼에서 다른 회원의 이메일을 넣어 초대합니다. 권한은 "편집 가능"과 "읽기 전용" 두 가지입니다.
+- 초대, 권한 변경, 내보내기, 프로젝트 삭제는 프로젝트 주인만 할 수 있습니다. 멤버는 스스로 나갈 수 있습니다.
 
-### 토큰
-
-사이트가 GitHub API를 호출하려면 개인 접근 토큰이 필요합니다. 토큰은 **브라우저의 localStorage에만** 저장되고 `api.github.com`으로만 전송됩니다.
-
-| 누구 | 토큰 종류 | 권한 |
-| --- | --- | --- |
-| 저장소 주인 | Fine-grained token (권장) | 해당 저장소만 선택 → Contents: Read and write |
-| 초대 링크로 들어온 공저자 | 필요 없음 | — |
-| 자기 계정으로 작업하려는 공저자(Collaborator) | Classic token | `repo` |
-
-> GitHub의 fine-grained 토큰은 다른 사람 소유의 개인 저장소에는 쓸 수 없어서, 자기 계정으로 작업하려는 공저자는 classic 토큰을 써야 합니다.
-
-### 자기 계정으로 작업하는 공저자 초대 (선택)
-
-커밋이 공저자 본인 계정으로 남기를 원하면, 저장소 → Settings → Collaborators 에서 공저자의 GitHub 아이디를 초대합니다. 공저자가 초대를 수락한 뒤 일반 공유 링크를 열고 자기 토큰으로 연결하면 됩니다.
-
-## 사용법
+### 단축키
 
 | 동작 | 방법 |
 | --- | --- |
@@ -57,18 +38,27 @@ GitHub 저장소를 그대로 쓰는 브라우저용 LaTeX 편집기입니다. �
 
 ## 알아 둘 점
 
-- **동시 편집은 "몇 초 단위" 동기화입니다.** Overleaf처럼 글자 하나하나가 실시간으로 보이지는 않고, 저장(약 3초) + 확인(5초) 주기로 반영됩니다.
+- **동시 편집은 "몇 초 단위" 동기화입니다.** 글자 하나하나가 실시간으로 보이지는 않고, 저장(입력을 멈춘 뒤 약 1.5초) 후 다른 멤버 화면에 반영됩니다.
 - **같은 줄을 두 사람이 동시에 고치면** 두 버전이 모두 남고 `% <<<<<<<` / `% =======` / `% >>>>>>>` 주석으로 표시됩니다. 주석이라 컴파일은 계속 됩니다. 하나를 골라 정리하세요.
 - **첫 실행 시 TeX 엔진을 내려받습니다.** 약 125 MB이고, `booktabs`·`tikz` 등 흔한 패키지를 쓰면 약 200 MB짜리 묶음으로 바뀝니다. 한 번 받으면 브라우저에 캐시됩니다.
-- **저널 클래스·한글 등 묶음에 없는 패키지**(IEEEtran, revtex, elsarticle, kotex …)는 TeXlyre 프로젝트가 운영하는 공개 서버 `texlive2026.texlyre.org`에서 필요한 파일만 받아옵니다. 요청하는 **파일 이름**만 전송되며 논문 내용은 전송되지 않습니다. 설정에서 끌 수 있고, 끈 경우에는 `.cls`/`.sty` 파일을 저장소에 직접 넣으면 됩니다.
+- **저널 클래스·한글 등 묶음에 없는 패키지**(IEEEtran, revtex, elsarticle, kotex …)는 TeXlyre 프로젝트가 운영하는 공개 서버 `texlive2026.texlyre.org`에서 필요한 파일만 받아옵니다. 요청하는 **파일 이름**만 전송되며 논문 내용은 전송되지 않습니다. 설정에서 끌 수 있고, 끈 경우에는 `.cls`/`.sty` 파일을 프로젝트에 직접 넣으면 됩니다.
 - 첫 오류에서 컴파일이 멈춥니다(`-halt-on-error`). 로그 탭에서 오류를 누르면 해당 줄로 이동합니다.
 - `minted`처럼 외부 프로그램을 실행해야 하는 패키지(shell escape)는 지원하지 않습니다.
-- 자동 저장은 커밋을 자주 만듭니다. 깔끔한 기록이 필요하면 설정에서 자동 저장을 끄고 `Ctrl+S`로 저장하세요.
+- **무료 요금제 한도**는 프로젝트 전체가 함께 씁니다: 글과 기록 500 MB, 그림 1 GB. 변경 기록은 파일당 최근 150개까지 남습니다. 파일 하나는 50 MB까지입니다.
+- **무료 요금제는 자동 백업이 없습니다.** 중요한 논문은 내려받기 → ZIP으로 가끔 받아 두세요.
+- **Supabase는 일주일간 사용이 없으면 프로젝트를 일시정지합니다.** `.github/workflows/keepalive.yml`이 주 2회 접속해서 이를 막습니다. 그래도 정지됐다면 Supabase 대시보드에서 Restore를 누르면 됩니다.
 
-## 직접 배포하기
+## 직접 설치하기
 
-이 저장소를 fork(또는 복사)하고 Settings → Pages → Source를 **GitHub Actions**로 바꾸면 `main` 브랜치에 push할 때마다 배포됩니다.
-TeX 엔진(약 520 MB 압축 파일)은 git에 넣지 않고 배포 워크플로가 내려받습니다.
+1. [Supabase](https://supabase.com)에서 프로젝트를 만듭니다.
+2. SQL Editor에 [`supabase/schema.sql`](supabase/schema.sql) 전체를 붙여 넣고 실행합니다.
+3. Authentication → Sign In / Providers → User Signups에서 **Confirm email**을 끕니다.
+4. [`config.js`](config.js)에 Project URL과 publishable(anon) 키를 넣습니다. 둘 다 공개되어도 되는 값입니다. `service_role`(secret) 키는 절대 넣지 마세요.
+5. 이 저장소를 GitHub에 올리고 Settings → Pages → Source를 **GitHub Actions**로 바꾸면 `main` 브랜치에 push할 때마다 배포됩니다. TeX 엔진(약 520 MB 압축 파일)은 git에 넣지 않고 배포 워크플로가 내려받습니다.
+
+### 보안 구조
+
+표에는 행 수준 보안(RLS)이 켜져 있고 정책이 하나도 없어서, 브라우저가 표를 직접 읽거나 쓸 수 없습니다. 모든 접근은 `schema.sql`의 `tex_*` 함수를 거치며, 각 함수가 호출한 사람(`auth.uid()`)과 그 사람의 프로젝트 권한을 확인합니다. 그림은 Storage의 비공개 버킷에 `<프로젝트 id>/<내용 해시>` 이름으로 들어가고, 프로젝트 멤버만 읽을 수 있습니다.
 
 ### 로컬에서 실행
 
@@ -81,7 +71,15 @@ python -m http.server 8173
 # http://localhost:8173 을 엽니다
 ```
 
-GitHub 없이 동기화를 시험하려면 `python tests/mock_github.py`로 가짜 API 서버를 띄웁니다(사용법은 파일 머리말 참고).
+실제 Supabase 대신 로컬 가짜 서버로 시험하려면:
+
+```sh
+cd build && npm install && cd ..
+node tests/mock_supabase.mjs 8175                  # schema.sql을 메모리 안의 Postgres에서 그대로 실행합니다
+node tests/schema_test.mjs http://localhost:8175   # 권한 규칙 검사 (가짜 서버 전용, 데이터를 지우고 시작합니다)
+```
+
+그리고 `http://localhost:8173`의 브라우저 콘솔에서 `localStorage.setItem('texdesk.backend', JSON.stringify({url: 'http://localhost:8175'}))`를 실행하면 로컬에서 띄운 편집기가 가짜 서버를 씁니다. 이 설정은 localhost에서 열었을 때만 적용됩니다.
 
 편집기 라이브러리(`lib/`)를 다시 묶으려면: `cd build && npm install && npm run build`
 
@@ -89,18 +87,22 @@ GitHub 없이 동기화를 시험하려면 `python tests/mock_github.py`로 가�
 
 ```
 index.html, css/        화면
-src/main.js             라우팅, GitHub 연결, 프로젝트 목록
-src/workspace.js        편집 화면 (파일 트리, 미리보기, 대화상자)
-src/project.js          파일 상태와 GitHub 동기화 (pull · diff3 병합 · commit)
-src/github.js           GitHub REST API
+config.js               Supabase 프로젝트 주소와 공개 키
+supabase/schema.sql     데이터베이스 표, 권한 검사 함수, 그림 저장소 규칙
+src/main.js             라우팅, 로그인·회원가입, 프로젝트 목록
+src/workspace.js        편집 화면 (파일 트리, 미리보기, 공유·기록·설정 대화상자)
+src/project.js          파일 상태와 동기화 (받기 · diff3 병합 · 저장)
+src/backend.js          Supabase 호출 (계정, 프로젝트, 멤버, 파일, 기록)
+src/account.js          계정 대화상자, 오류 문구
 src/compiler.js         TeX 엔진 호출, 로그 해석
 src/editor.js           CodeMirror 6 편집기, LaTeX 자동완성
 src/pdfview.js          PDF.js 미리보기
-lib/                    묶어 둔 서드파티 라이브러리 (CodeMirror, PDF.js, node-diff3, fflate)
+lib/                    묶어 둔 서드파티 라이브러리 (CodeMirror, PDF.js, node-diff3, fflate, supabase-js)
 vendor/texlyre-busytex  TeX 엔진 JS 래퍼
+tests/                  로컬 가짜 서버와 권한 규칙 검사
 ```
 
 ## 라이선스
 
 AGPL-3.0-or-later. TeX 엔진으로 [TeXlyre BusyTeX](https://github.com/TeXlyre/texlyre-busytex)(AGPL-3.0)를 사용하며, 이는 [BusyTeX](https://github.com/busytex/busytex)(MIT)에서 파생되었습니다.
-함께 묶인 라이브러리: CodeMirror(MIT), PDF.js(Apache-2.0), node-diff3(MIT), fflate(MIT).
+함께 묶인 라이브러리: CodeMirror(MIT), PDF.js(Apache-2.0), node-diff3(MIT), fflate(MIT), supabase-js(MIT).

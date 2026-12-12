@@ -39,7 +39,7 @@ jobs:
       - name: Assemble the site
         run: |
           mkdir _site
-          cp -r index.html css src lib vendor LICENSE README.md _site/
+          cp -r index.html config.js css src lib vendor LICENSE README.md _site/
           du -sh _site
 
       - uses: actions/configure-pages@v5

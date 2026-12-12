@@ -3,9 +3,9 @@
 import { strToU8, zipSync } from '../lib/vendor.js';
 import { Compiler, ENGINES, REMOTE_ENDPOINT } from './compiler.js';
 import { Editor } from './editor.js';
-import { GitHub } from './github.js';
+import { openAccount } from './account.js';
+import { downloadObject, historyItem, inviteMember, projectHistory, projectInfo, removeMember } from './backend.js';
 import { getLanguage, setLanguage, t } from './i18n.js';
-import { encodeInvite, guestAuthor, inviteUrl, isClassicToken, setGuestName } from './invite.js';
 import { PdfView } from './pdfview.js';
 import { applyTheme } from './theme.js';
 import { confirmDialog, modal, popupMenu, promptDialog, toast } from './ui.js';
@@ -79,11 +79,11 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       el('div', { class: 'project-name' },
         project.local
           ? el('span', { class: 'project-repo' }, t('demoProject'))
-          : [el('span', { class: 'project-owner' }, `${project.owner} /`), el('span', { class: 'project-repo' }, project.repo), el('span', { class: 'chip' }, project.branch)]),
+          : el('span', { class: 'project-repo' }, project.name)),
       statusPill),
     el('div', { class: 'topbar-right' },
       el('div', { class: 'btn-group' }, compileButton, compileMenuButton),
-      project.local || (user && user.guest) ? null : el('button', { class: 'btn', type: 'button', onclick: () => openShare() }, icon(ICONS.share, 15), el('span', { class: 'btn-text' }, t('share'))),
+      project.local ? null : el('button', { class: 'btn', type: 'button', onclick: () => openShare() }, icon(ICONS.users, 15), el('span', { class: 'btn-text' }, t('share'))),
       project.local ? null : el('button', { class: 'btn', type: 'button', onclick: () => openHistory() }, icon(ICONS.history, 15), el('span', { class: 'btn-text' }, t('history'))),
       el('button', { class: 'btn', type: 'button', onclick: (event) => openDownloadMenu(event.currentTarget) }, icon(ICONS.download, 15), el('span', { class: 'btn-text' }, t('download'))),
       el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('settings'), title: t('settings'), onclick: () => openSettings() }, icon(ICONS.settings, 17))));
@@ -570,7 +570,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   }
 
   function openDownloadMenu(button) {
-    const base = project.local ? 'paper' : project.repo;
+    const base = project.local ? 'paper' : (project.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'paper');
     popupMenu(button, [
       {
         label: t('downloadPdf'), icon: ICONS.file,
@@ -592,7 +592,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   function copyRow(url) {
     const input = el('input', { class: 'input', type: 'text', readonly: true, value: url, onfocus: (event) => event.currentTarget.select() });
     const copy = el('button', {
-      class: 'btn btn-primary', type: 'button',
+      class: 'btn', type: 'button',
       onclick: async () => {
         try { await navigator.clipboard.writeText(url); } catch { input.select(); document.execCommand('copy'); }
         toast(t('linkCopied'), { type: 'success' });
@@ -601,85 +601,153 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     return el('div', { class: 'copy-row' }, input, copy);
   }
 
-  function openShare() {
-    const repoName = `${project.owner}/${project.repo}`;
-    const repoUrl = `https://github.com/${repoName}`;
-    const plainUrl = `${location.origin}${location.pathname}#/${repoName}${project.branch ? `/${project.branch}` : ''}`;
-    const tokenUrl = 'https://github.com/settings/personal-access-tokens/new'
-      + `?name=${encodeURIComponent(`TeXDesk ${project.repo}`)}&description=${encodeURIComponent('Invite link for co-authors')}`
-      + `&target_name=${encodeURIComponent(project.owner)}&contents=write`;
-    const external = (href, label) => el('a', { href, target: '_blank', rel: 'noopener' }, label, icon(ICONS.external, 12));
+  const ROLE_LABEL = { owner: 'roleOwner', editor: 'roleEditor', viewer: 'roleViewer' };
 
-    const tokenInput = el('input', { class: 'input', type: 'password', placeholder: 'github_pat_…', autocomplete: 'off', spellcheck: 'false', 'aria-label': t('inviteTokenLabel') });
-    const passwordInput = el('input', { class: 'input', type: 'text', placeholder: t('invitePasswordOptional'), autocomplete: 'off', spellcheck: 'false', 'aria-label': t('invitePasswordOptional') });
+  function openShare() {
+    const isOwner = project.role === 'owner';
+    const membersEl = el('div', { class: 'member-list' }, el('p', { class: 'hint' }, t('loading')));
+    const membersTitle = el('h3', { class: 'section-title' }, t('membersTitle', { count: '…' }));
     const error = el('p', { class: 'field-error', role: 'alert' });
-    const result = el('div', { class: 'invite-result', hidden: true });
-    const create = el('button', {
-      class: 'btn btn-primary', type: 'button',
-      onclick: async () => {
-        const token = tokenInput.value.trim();
+    const fail = (failure) => { error.textContent = describeError(failure); };
+    let dialog = null;
+
+    const roleSelect = (value, onChange) => el('select', { class: 'input input-small', 'aria-label': t('roleEditor'), onchange: (event) => onChange(event.currentTarget.value) },
+      ['editor', 'viewer'].map((role) => el('option', { value: role, selected: role === value }, t(ROLE_LABEL[role]))));
+
+    async function refresh() {
+      try {
+        const info = await projectInfo(project.id);
+        membersTitle.textContent = t('membersTitle', { count: info.members.length });
+        clear(membersEl).append(...info.members.map((member) => {
+          const self = user && member.id === user.id;
+          return el('div', { class: 'member' },
+            el('span', { class: 'member-main' },
+              el('span', { class: 'member-name' }, member.name, self ? el('span', { class: 'member-you' }, ` (${t('you')})`) : null),
+              el('span', { class: 'member-email' }, member.email)),
+            isOwner && member.role !== 'owner'
+              ? roleSelect(member.role, (role) => { error.textContent = ''; inviteMember(project.id, member.email, role).then(refresh, fail); })
+              : el('span', { class: `chip ${member.role === 'viewer' ? 'chip-warn' : ''}` }, t(ROLE_LABEL[member.role])),
+            isOwner && member.role !== 'owner' ? el('button', {
+              class: 'btn btn-small', type: 'button',
+              onclick: async () => {
+                if (!await confirmDialog({ title: t('removeMember'), message: t('removeMemberConfirm', { name: member.name }), confirmLabel: t('removeMember'), danger: true })) return;
+                error.textContent = '';
+                removeMember(project.id, member.id).then(refresh, fail);
+              },
+            }, t('removeMember')) : null);
+        }));
+      } catch (failure) {
+        clear(membersEl);
+        fail(failure);
+      }
+    }
+
+    const emailInput = el('input', { class: 'input', type: 'email', placeholder: 'name@example.com', autocomplete: 'off', spellcheck: 'false', 'aria-label': t('inviteEmail') });
+    let inviteRole = 'editor';
+    const inviteButton = el('button', { class: 'btn btn-primary', type: 'submit' }, t('inviteButton'));
+    const inviteForm = el('form', {
+      class: 'invite-form',
+      onsubmit: async (event) => {
+        event.preventDefault();
         error.textContent = '';
-        if (!token) { error.textContent = t('tokenEmpty'); return; }
-        if (isClassicToken(token)) { error.textContent = t('inviteClassicRefused'); return; }
-        create.disabled = true;
+        if (!emailInput.value.trim()) { emailInput.focus(); return; }
+        inviteButton.disabled = true;
         try {
-          const info = await new GitHub(token).repo(project.owner, project.repo);
-          if (!(info.permissions && info.permissions.push)) throw new Error(t('inviteNoWrite'));
-          const password = passwordInput.value;
-          const url = inviteUrl(project.owner, project.repo, project.branch, await encodeInvite(token, password));
-          result.hidden = false;
-          clear(result).append(
-            el('p', { class: 'invite-ready' }, icon(ICONS.check, 15), password ? t('inviteReadyPassword') : t('inviteReady')),
-            copyRow(url));
+          const member = await inviteMember(project.id, emailInput.value.trim(), inviteRole);
+          emailInput.value = '';
+          toast(t('inviteDone', { name: member.name }), { type: 'success' });
+          await refresh();
         } catch (failure) {
-          error.textContent = describeError(failure);
+          fail(failure);
         } finally {
-          create.disabled = false;
+          inviteButton.disabled = false;
         }
       },
-    }, t('inviteCreate'));
+    }, emailInput, roleSelect('editor', (role) => { inviteRole = role; }), inviteButton);
 
-    modal({
+    dialog = modal({
       title: t('shareTitle'),
       wide: true,
       body: [
-        el('h3', { class: 'section-title' }, t('inviteTitle')),
-        el('p', { class: 'modal-text' }, t('inviteIntro')),
-        el('ol', { class: 'steps' },
-          el('li', {}, t('inviteStep1'), ' ', external(tokenUrl, t('inviteTokenCreate')), el('span', { class: 'step-detail' }, t('inviteStep1Detail', { repo: repoName }))),
-          el('li', {}, t('inviteStep2'))),
-        el('div', { class: 'invite-form' }, tokenInput, passwordInput, create),
-        error, result,
-        el('p', { class: 'hint' }, t('inviteWarning'), ' ', external('https://github.com/settings/personal-access-tokens', t('inviteManage'))),
-        el('details', { class: 'share-alt' },
-          el('summary', {}, t('shareAccountTitle')),
-          el('ol', { class: 'steps' },
-            el('li', {}, t('shareStep1'), ' ', external(`${repoUrl}/settings/access`, t('shareInvite'))),
-            el('li', {}, t('shareStep2')),
-            el('li', {}, t('shareStep3'), ' ', external('https://github.com/settings/tokens/new?scopes=repo&description=TeXDesk', t('shareToken')))),
-          copyRow(plainUrl)),
-        el('p', { class: 'hint' }, project.isPrivate ? t('sharePrivateNote') : t('sharePublicNote')),
+        isOwner ? el('h3', { class: 'section-title' }, t('inviteTitle')) : null,
+        isOwner ? inviteForm : null,
+        isOwner ? el('p', { class: 'hint' }, t('inviteNote')) : null,
+        error,
+        membersTitle,
+        membersEl,
+        copyRow(`${location.origin}${location.pathname}#/p/${project.id}`),
+        el('p', { class: 'hint' }, t('shareLinkNote')),
       ],
-      actions: [{ label: t('close') }],
+      actions: [
+        isOwner ? null : {
+          label: t('leaveProject'), danger: true,
+          run: async () => {
+            if (!await confirmDialog({ title: t('leaveProject'), message: t('leaveProjectConfirm', { name: project.name }), confirmLabel: t('leaveProject'), danger: true })) return false;
+            try { await removeMember(project.id, user.id); } catch (failure) { fail(failure); return false; }
+            onHome();
+            return true;
+          },
+        },
+        { label: t('close'), primary: true },
+      ].filter(Boolean),
     });
+    refresh();
+    return dialog;
   }
 
   async function openHistory() {
-    const list = el('div', { class: 'commit-list' }, el('p', { class: 'hint' }, t('loading')));
-    modal({ title: t('history'), wide: true, body: list, actions: [{ label: t('close') }] });
-    try {
-      const commits = await project.gh.commits(project.owner, project.repo, project.branch);
-      const formatter = new Intl.DateTimeFormat(getLanguage(), { dateStyle: 'medium', timeStyle: 'short' });
-      clear(list).append(...commits.map((entry) => el('a', { class: 'commit', href: entry.html_url, target: '_blank', rel: 'noopener' },
-        entry.author && entry.author.avatar_url ? el('img', { class: 'avatar', src: `${entry.author.avatar_url}&s=48`, alt: '' }) : el('span', { class: 'avatar avatar-blank' }),
-        el('span', { class: 'commit-main' },
-          el('span', { class: 'commit-message' }, entry.commit.message.split('\n')[0]),
-          el('span', { class: 'commit-meta' }, `${entry.commit.author.name} · ${formatter.format(new Date(entry.commit.author.date))}`)),
-        el('span', { class: 'commit-sha' }, entry.sha.slice(0, 7)))));
-      if (!commits.length) clear(list).append(el('p', { class: 'hint' }, t('noHistory')));
-    } catch (error) {
-      clear(list).append(el('p', { class: 'field-error' }, describeError(error)));
+    const body = el('div', { class: 'history' }, el('p', { class: 'hint' }, t('loading')));
+    modal({ title: t('history'), wide: true, body, actions: [{ label: t('close') }] });
+    const formatter = new Intl.DateTimeFormat(getLanguage(), { dateStyle: 'medium', timeStyle: 'short' });
+    const ACTION = { add: 'historyAdd', update: 'historyUpdate', delete: 'historyDelete' };
+    const fail = (failure) => clear(body).append(el('p', { class: 'field-error' }, describeError(failure)));
+
+    async function restore(item) {
+      const existing = project.get(item.path);
+      if (item.text) {
+        if (existing && !existing.binary) { project.setText(item.path, item.content); editor.applyRemote(item.path, item.content); }
+        else project.createFile(item.path, item.content);
+      } else {
+        project.createFile(item.path, await downloadObject(project.id, item.sha));
+      }
+      renderTree();
+      openFile(item.path);
+      toast(t('historyRestored', { path: item.path }), { type: 'success' });
+      document.querySelectorAll('.modal-backdrop').forEach((node) => node.remove());
     }
+
+    async function showItem(id) {
+      clear(body).append(el('p', { class: 'hint' }, t('loading')));
+      try {
+        const item = await historyItem(id);
+        clear(body).append(
+          el('div', { class: 'history-head' },
+            el('button', { class: 'btn btn-small', type: 'button', onclick: showList }, t('historyBack')),
+            el('span', { class: 'history-title' }, item.path),
+            el('span', { class: 'commit-meta' }, `${t(ACTION[item.action])} · ${item.user} · ${formatter.format(new Date(item.at))}`),
+            readOnly ? null : el('button', { class: 'btn btn-primary btn-small', type: 'button', onclick: (event) => { event.currentTarget.disabled = true; restore(item).catch(fail); } }, t('historyRestore'))),
+          item.text ? el('pre', { class: 'history-content' }, item.content) : el('p', { class: 'hint' }, t('historyBinary')));
+      } catch (failure) {
+        fail(failure);
+      }
+    }
+
+    async function showList() {
+      try {
+        const entries = await projectHistory(project.id);
+        clear(body).append(
+          ...entries.map((entry) => el('button', { class: 'commit', type: 'button', onclick: () => showItem(entry.id) },
+            el('span', { class: `chip history-${entry.action}` }, t(ACTION[entry.action])),
+            el('span', { class: 'commit-main' },
+              el('span', { class: 'commit-message' }, entry.path),
+              el('span', { class: 'commit-meta' }, `${entry.user} · ${formatter.format(new Date(entry.at))}`)),
+            el('span', { class: 'commit-sha' }, formatBytes(entry.size)))),
+          entries.length ? el('p', { class: 'hint' }, t('historyNote')) : el('p', { class: 'hint' }, t('noHistory')));
+      } catch (failure) {
+        fail(failure);
+      }
+    }
+    showList();
   }
 
   function openSettings() {
@@ -707,28 +775,15 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
         row(t('language'), select([['ko', '한국어'], ['en', 'English']], getLanguage(), (value) => { setLanguage(value); location.reload(); })),
         user ? el('h3', { class: 'section-title' }, t('account')) : null,
         user ? el('div', { class: 'account-row' },
-          user.avatar_url ? el('img', { class: 'avatar', src: user.avatar_url, alt: '' }) : null,
-          el('span', { class: 'account-name' }, user.login),
-          user.guest ? el('span', { class: 'chip' }, t('guest')) : null,
-          user.guest ? el('button', { class: 'btn account-first', type: 'button', onclick: () => { closeModals(); changeGuestName(); } }, t('changeName')) : null,
-          el('button', { class: `btn ${user.guest ? '' : 'account-first'}`, type: 'button', onclick: () => { closeModals(); onLogout(); } }, user.guest ? t('leaveProject') : t('logout'))) : null,
+          el('span', { class: 'member-main' }, el('span', { class: 'member-name' }, user.name), el('span', { class: 'member-email' }, user.email)),
+          el('button', { class: 'btn account-first', type: 'button', onclick: () => { closeModals(); openAccount(user, { onLogout }); } }, t('accountSettings')),
+          el('button', { class: 'btn', type: 'button', onclick: () => { closeModals(); onLogout(); } }, t('logout'))) : null,
       ],
       actions: [{ label: t('close'), primary: true }],
     });
   }
 
   const closeModals = () => document.querySelectorAll('.modal-backdrop').forEach((node) => node.remove());
-
-  async function changeGuestName() {
-    const value = await promptDialog({
-      title: t('changeName'), label: t('guestNameLabel'), value: user.login, confirmLabel: t('ok'),
-      validate: (input) => (input.trim() ? null : t('invalidName')),
-    });
-    if (value == null) return;
-    user.login = value.trim().slice(0, 40);
-    setGuestName(user.login);
-    project.author = guestAuthor(user.login);
-  }
 
   // ------------------------------------------------------------ project events
 
@@ -754,6 +809,8 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   project.addEventListener('tree', onTree);
   project.addEventListener('remote-change', onRemoteChange);
   project.addEventListener('conflicts', onConflicts);
+  const onAccessLost = () => { toast(t('accessLost'), { type: 'warning', timeout: 8000 }); onHome(); };
+  project.addEventListener('access-lost', onAccessLost);
 
   const onKeydown = (event) => {
     if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) return;
@@ -778,6 +835,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       project.removeEventListener('tree', onTree);
       project.removeEventListener('remote-change', onRemoteChange);
       project.removeEventListener('conflicts', onConflicts);
+      project.removeEventListener('access-lost', onAccessLost);
       window.removeEventListener('keydown', onKeydown);
       window.removeEventListener('beforeunload', onBeforeUnload);
       window.removeEventListener('resize', onResize);

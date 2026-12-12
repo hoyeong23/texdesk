@@ -1,80 +1,38 @@
-// Entry point: routing, GitHub sign-in, project list, and opening a project.
+// Entry point: routing, sign-in / sign-up, the project list, and opening a project.
 
-import { GitHub, GitHubError } from './github.js';
+import { describeError, openAccount } from './account.js';
+import {
+  Remote, createProject, currentUser, deleteProject, isConfigured, listProjects, removeMember, renameProject,
+  signIn, signOut, signUp, signupInfo,
+} from './backend.js';
 import { t } from './i18n.js';
-import { decodeInvite, getGuestName, getInvite, guestAuthor, inviteNeedsPassword, listInvites, removeInvite, setGuestName, storeInvite } from './invite.js';
 import { Project, starterFiles } from './project.js';
 import { applyTheme } from './theme.js';
-import { toast } from './ui.js';
-import { ICONS, clear, el, encodeUtf8, icon, readSetting, writeSetting } from './util.js';
+import { confirmDialog, popupMenu, promptDialog, toast } from './ui.js';
+import { ICONS, clear, el, encodeUtf8, icon } from './util.js';
 import { mountWorkspace } from './workspace.js';
 
 const root = document.getElementById('app');
-const session = { gh: null, user: null };
+const session = { user: null, checked: false };
 let mounted = null;
 let renderId = 0;
-let guestSession = false;
 
-const TOKEN_KEY = 'texdesk.token';
-const CLASSIC_TOKEN_URL = 'https://github.com/settings/tokens/new?scopes=repo&description=TeXDesk';
-const FINE_TOKEN_URL = 'https://github.com/settings/personal-access-tokens/new?name=TeXDesk&description=LaTeX+editor&contents=write';
+const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 applyTheme();
 window.addEventListener('hashchange', () => render());
 render();
 
 function parseRoute() {
-  let hash = location.hash.replace(/^#\/?/, '');
-  let invite = null;
-  const query = hash.indexOf('?');
-  if (query >= 0) {
-    invite = new URLSearchParams(hash.slice(query + 1)).get('invite');
-    hash = hash.slice(0, query);
-  }
-  try { hash = decodeURIComponent(hash); } catch { /* keep raw */ }
+  const hash = location.hash.replace(/^#\/?/, '');
   if (hash === 'local') return { name: 'local' };
   const parts = hash.split('/').filter(Boolean);
-  const valid = /^[A-Za-z0-9_.-]+$/;
-  if (parts.length >= 2 && valid.test(parts[0]) && valid.test(parts[1])) {
-    return { name: 'repo', owner: parts[0], repo: parts[1], branch: parts.slice(2).join('/') || null, invite };
-  }
+  if (parts[0] === 'p' && PROJECT_ID.test(parts[1] || '')) return { name: 'project', id: parts[1] };
   return { name: 'home' };
 }
 
-const routeHash = (route) => `#/${route.owner}/${route.repo}${route.branch ? `/${route.branch}` : ''}`;
-
-function describeError(error) {
-  if (error instanceof GitHubError) {
-    if (error.status === 0) return t('errNetwork');
-    if (error.status === 401) return guestSession ? t('errInvite') : t('errToken');
-    if (error.message === 'rate-limit') return t('errRateLimit');
-    if (error.status === 403) return t('errForbidden');
-    if (error.status === 404) return t('errNotFound');
-    return `GitHub ${error.status}: ${error.message}`;
-  }
-  return error && error.message ? error.message : String(error);
-}
-
-async function restoreSession() {
-  const token = readSetting(TOKEN_KEY, null);
-  if (!token) return;
-  const gh = new GitHub(token);
-  try {
-    session.user = await gh.user();
-    session.gh = gh;
-  } catch (error) {
-    if (error instanceof GitHubError && error.status === 401) {
-      writeSetting(TOKEN_KEY, undefined);
-      toast(t('errToken'), { type: 'error' });
-    } else {
-      throw error;
-    }
-  }
-}
-
-function logout() {
-  writeSetting(TOKEN_KEY, undefined);
-  session.gh = null;
+async function logout() {
+  await signOut();
   session.user = null;
   if (location.hash && location.hash !== '#/') location.hash = '#/';
   else render();
@@ -84,107 +42,40 @@ async function render() {
   const id = ++renderId;
   if (mounted) { mounted.destroy(); mounted = null; }
   const route = parseRoute();
-  document.title = route.name === 'repo' ? `${route.repo} · TeXDesk` : 'TeXDesk';
+  document.title = 'TeXDesk';
   try {
     if (route.name === 'local') return await openLocal(id);
-    if (!session.gh && readSetting(TOKEN_KEY, null)) {
+    if (!isConfigured()) return renderNotConfigured();
+    if (!session.checked) {
       renderLoading(t('loading'));
-      await restoreSession();
+      session.user = await currentUser();
+      session.checked = true;
       if (id !== renderId) return;
     }
-    if (route.name === 'repo') {
-      if (route.invite && !(await acceptInvite(route))) return;
-      const access = await resolveAccess(route);
-      if (id !== renderId) return;
-      if (!access) return renderConnect(route);
-      if (access.guest && !getGuestName()) return renderGuestName();
-      return await openRepo(route, id, access);
-    }
-    guestSession = false;
-    return session.gh ? await renderProjects(id) : renderConnect(null);
+    if (!session.user) return await renderAuth(id);
+    if (route.name === 'project') return await openProject(route.id, id);
+    return await renderProjects(id);
   } catch (error) {
-    if (id === renderId) renderError(error);
+    if (id !== renderId) return;
+    if (error && error.code === 'tex_not_signed_in') {
+      session.user = null;
+      await signOut();
+      return renderAuth(id).catch(renderError);
+    }
+    renderError(error);
   }
-}
-
-// ---------------------------------------------------------------- invite links
-
-/** Keep the token from an invite link in this browser and remove it from the address bar. */
-async function acceptInvite(route) {
-  if (inviteNeedsPassword(route.invite)) {
-    renderInvitePassword(route);
-    return false;
-  }
-  storeInvite(route.owner, route.repo, route.branch, route.invite);
-  history.replaceState(null, '', location.pathname + location.search + routeHash(route));
-  return true;
-}
-
-/** Use the visitor's own GitHub login when it can write to the repository; otherwise fall back to an invite. */
-async function resolveAccess(route) {
-  const invite = getInvite(route.owner, route.repo);
-  if (session.gh) {
-    if (!invite) return { gh: session.gh, guest: false };
-    try {
-      const info = await session.gh.repo(route.owner, route.repo);
-      if (info.permissions && info.permissions.push) return { gh: session.gh, guest: false };
-    } catch { /* no access with the personal login: use the invite */ }
-  }
-  return invite ? { gh: new GitHub(invite.token), guest: true } : null;
-}
-
-function renderInvitePassword(route) {
-  const input = el('input', { class: 'input', type: 'password', autocomplete: 'off', 'aria-label': t('invitePassword') });
-  const error = el('p', { class: 'field-error', role: 'alert' });
-  shell(el('div', { class: 'center-card' },
-    el('h2', {}, t('invitePasswordTitle')),
-    el('p', {}, t('invitePasswordText', { repo: `${route.owner}/${route.repo}` })),
-    el('form', {
-      class: 'token-form',
-      onsubmit: async (event) => {
-        event.preventDefault();
-        try {
-          const token = await decodeInvite(route.invite, input.value);
-          storeInvite(route.owner, route.repo, route.branch, token);
-          history.replaceState(null, '', location.pathname + location.search + routeHash(route));
-          render();
-        } catch {
-          error.textContent = t('invitePasswordWrong');
-          input.select();
-        }
-      },
-    }, input, el('button', { class: 'btn btn-primary', type: 'submit' }, t('open'))),
-    error));
-  input.focus();
-}
-
-function renderGuestName() {
-  const input = el('input', { class: 'input', type: 'text', maxlength: '40', autocomplete: 'name', 'aria-label': t('guestNameLabel'), placeholder: t('guestNamePlaceholder') });
-  shell(el('div', { class: 'center-card' },
-    el('h2', {}, t('guestNameTitle')),
-    el('p', {}, t('guestNameText')),
-    el('form', {
-      class: 'token-form',
-      onsubmit: (event) => {
-        event.preventDefault();
-        const name = input.value.trim();
-        if (!name) { input.focus(); return; }
-        setGuestName(name);
-        render();
-      },
-    }, input, el('button', { class: 'btn btn-primary', type: 'submit' }, t('start')))));
-  input.focus();
 }
 
 // ---------------------------------------------------------------- simple screens
 
 function shell(...children) {
+  const user = session.user;
   clear(root).append(el('div', { class: 'screen home-screen' },
     el('header', { class: 'home-head' },
       el('a', { class: 'brand', href: '#/' }, el('span', { class: 'brand-mark' }, 'TeX'), el('span', { class: 'brand-name' }, 'Desk')),
-      session.user ? el('div', { class: 'home-user' },
-        session.user.avatar_url ? el('img', { class: 'avatar', src: session.user.avatar_url, alt: '' }) : null,
-        el('span', {}, session.user.login),
+      user ? el('div', { class: 'home-user' },
+        el('button', { class: 'btn', type: 'button', onclick: () => openAccount(user, { onLogout: logout, onChange: () => render() }) },
+          icon(ICONS.settings, 15), el('span', {}, user.name)),
         el('button', { class: 'btn', type: 'button', onclick: logout }, t('logout'))) : null),
     el('main', { class: 'home-main' }, children)));
 }
@@ -200,122 +91,182 @@ function renderError(error) {
   shell(el('div', { class: 'center-card' },
     el('h2', {}, t('errTitle')),
     el('p', { class: 'field-error' }, describeError(error)),
-    error instanceof GitHubError && error.status === 404 ? el('p', { class: 'hint' }, t('errNotFoundHint')) : null,
     el('div', { class: 'row' },
       el('button', { class: 'btn btn-primary', type: 'button', onclick: () => render() }, t('retry')),
       el('a', { class: 'btn', href: '#/' }, t('allProjects')))));
 }
 
-function renderConnect(route) {
-  const input = el('input', { class: 'input', type: 'password', placeholder: 'ghp_… / github_pat_…', autocomplete: 'off', spellcheck: 'false', 'aria-label': t('tokenLabel') });
+function renderNotConfigured() {
+  shell(el('div', { class: 'center-card' },
+    el('h2', {}, t('notConfiguredTitle')),
+    el('p', {}, t('notConfiguredText')),
+    el('a', { class: 'btn', href: '#/local' }, icon(ICONS.play, 13), t('tryButton'))));
+}
+
+// ---------------------------------------------------------------- sign in / sign up
+
+async function renderAuth(id, mode = 'login') {
+  let info = { first: false, open: true };
+  try { info = await signupInfo(); } catch { /* the form still works; the server decides */ }
+  if (id !== renderId) return;
+  if (info.first) mode = 'signup';
+
+  const field = (label, input) => el('label', { class: 'field' }, el('span', { class: 'field-label' }, label), input);
+  const name = el('input', { class: 'input', type: 'text', maxlength: '60', autocomplete: 'name', placeholder: t('namePlaceholder') });
+  const email = el('input', { class: 'input', type: 'email', autocomplete: 'email', placeholder: 'name@example.com', required: true });
+  const password = el('input', { class: 'input', type: 'password', autocomplete: mode === 'signup' ? 'new-password' : 'current-password', required: true });
+  const code = el('input', { class: 'input', type: 'text', autocomplete: 'off', spellcheck: 'false' });
   const error = el('p', { class: 'field-error', role: 'alert' });
-  const button = el('button', { class: 'btn btn-primary', type: 'submit' }, t('connect'));
+  const submit = el('button', { class: 'btn btn-primary btn-wide', type: 'submit' }, mode === 'signup' ? t('signUp') : t('signIn'));
+  const signupClosed = mode === 'signup' && !info.first && !info.open;
+
   const form = el('form', {
-    class: 'token-form',
+    class: 'auth-form',
     onsubmit: async (event) => {
       event.preventDefault();
-      const token = input.value.trim();
-      if (!token) { error.textContent = t('tokenEmpty'); return; }
-      button.disabled = true;
       error.textContent = '';
+      if (mode === 'signup' && !name.value.trim()) { error.textContent = t('invalidName'); name.focus(); return; }
+      if (mode === 'signup' && password.value.length < 8) { error.textContent = t('errWeakPassword'); password.focus(); return; }
+      submit.disabled = true;
       try {
-        const gh = new GitHub(token);
-        session.user = await gh.user();
-        session.gh = gh;
-        writeSetting(TOKEN_KEY, token);
+        session.user = mode === 'signup'
+          ? await signUp({ email: email.value.trim(), password: password.value, name: name.value.trim(), code: code.value.trim() })
+          : await signIn({ email: email.value.trim(), password: password.value });
+        if (!session.user) throw new Error(t('errSignedOut'));
         render();
       } catch (failure) {
         error.textContent = describeError(failure);
-      } finally {
-        button.disabled = false;
+        submit.disabled = false;
       }
     },
-  }, input, button);
+  },
+  mode === 'signup' ? field(t('displayName'), name) : null,
+  field(t('email'), email),
+  field(mode === 'signup' ? t('passwordNew') : t('password'), password),
+  mode === 'signup' && !info.first ? field(t('signupCode'), code) : null,
+  mode === 'signup' && info.first ? el('p', { class: 'hint' }, t('firstUserNote')) : null,
+  mode === 'signup' && !info.first ? el('p', { class: 'hint' }, signupClosed ? t('signupClosed') : t('signupCodeHelp')) : null,
+  error, submit);
 
-  const invites = listInvites();
+  const switchLink = el('button', { class: 'link-btn', type: 'button', onclick: () => renderAuth(id, mode === 'signup' ? 'login' : 'signup') },
+    mode === 'signup' ? t('haveAccount') : t('noAccount'));
+
   shell(
     el('section', { class: 'hero' },
       el('h1', {}, t('heroTitle')),
       el('p', { class: 'hero-lead' }, t('heroLead'))),
-    !route && invites.length ? el('section', { class: 'card card-wide' },
-      el('h2', {}, t('invitedProjects')),
-      el('div', { class: 'repo-list' }, invites.map((invite) => el('a', { class: 'repo', href: `#/${invite.owner}/${invite.repo}${invite.branch ? `/${invite.branch}` : ''}` },
-        icon(ICONS.folder, 16),
-        el('span', { class: 'repo-name' }, el('span', { class: 'repo-owner' }, `${invite.owner} / `), invite.repo))))) : null,
     el('div', { class: 'home-grid' },
       el('section', { class: 'card' },
-        el('h2', {}, route ? t('connectTitleRepo', { repo: `${route.owner}/${route.repo}` }) : t('connectTitle')),
-        el('ol', { class: 'steps' },
-          el('li', {}, t('connectStep1'), ' ',
-            el('a', { href: CLASSIC_TOKEN_URL, target: '_blank', rel: 'noopener' }, t('tokenClassic'), icon(ICONS.external, 12)), ' · ',
-            el('a', { href: FINE_TOKEN_URL, target: '_blank', rel: 'noopener' }, t('tokenFine'), icon(ICONS.external, 12))),
-          el('li', {}, t('connectStep2'))),
-        form, error,
-        el('p', { class: 'hint' }, t('tokenNote'))),
+        el('h2', {}, mode === 'signup' ? t('signUpTitle') : t('signInTitle')),
+        form,
+        info.first ? null : switchLink),
       el('section', { class: 'card' },
-        el('h2', {}, t('tryTitle')),
-        el('p', {}, t('tryText')),
-        el('a', { class: 'btn', href: '#/local' }, icon(ICONS.play, 13), t('tryButton'))),
-      el('section', { class: 'card card-wide' },
         el('h2', {}, t('howTitle')),
         el('ul', { class: 'feature-list' },
           el('li', {}, el('strong', {}, t('how1Title')), el('span', {}, t('how1Text'))),
           el('li', {}, el('strong', {}, t('how2Title')), el('span', {}, t('how2Text'))),
-          el('li', {}, el('strong', {}, t('how3Title')), el('span', {}, t('how3Text')))))));
-  input.focus();
+          el('li', {}, el('strong', {}, t('how3Title')), el('span', {}, t('how3Text')))),
+        el('a', { class: 'btn', href: '#/local' }, icon(ICONS.play, 13), t('tryButton')))));
+  (mode === 'signup' ? name : email).focus();
 }
 
+// ---------------------------------------------------------------- project list
+
+const ROLE_LABEL = { owner: 'roleOwner', editor: 'roleEditor', viewer: 'roleViewer' };
+
 async function renderProjects(id) {
-  renderLoading(t('loadingRepos'));
-  const repos = await session.gh.listRepos();
+  renderLoading(t('loadingProjects'));
+  const projects = await listProjects();
   if (id !== renderId) return;
+  const formatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
   const list = el('div', { class: 'repo-list' });
   const draw = (query) => {
     const needle = query.trim().toLowerCase();
-    const shown = repos.filter((repo) => !needle || repo.full_name.toLowerCase().includes(needle));
-    clear(list).append(...shown.map((repo) => el('a', { class: 'repo', href: `#/${repo.full_name}` },
-      icon(ICONS.folder, 16),
-      el('span', { class: 'repo-name' }, el('span', { class: 'repo-owner' }, `${repo.owner.login} / `), repo.name),
-      repo.private ? el('span', { class: 'chip' }, t('private')) : el('span', { class: 'chip chip-warn' }, t('public')),
-      el('span', { class: 'repo-date' }, new Date(repo.pushed_at || repo.updated_at).toLocaleDateString()))));
-    if (!shown.length) list.append(el('p', { class: 'hint' }, t('noRepos')));
+    const shown = projects.filter((project) => !needle || project.name.toLowerCase().includes(needle));
+    clear(list).append(...shown.map((project) => el('div', { class: 'repo-row' },
+      el('a', { class: 'repo', href: `#/p/${project.id}` },
+        icon(ICONS.folder, 16),
+        el('span', { class: 'repo-name' }, project.name),
+        project.role === 'owner' ? null : el('span', { class: 'repo-owner' }, project.owner),
+        el('span', { class: `chip ${project.role === 'viewer' ? 'chip-warn' : ''}` }, t(ROLE_LABEL[project.role])),
+        project.members > 1 ? el('span', { class: 'repo-date' }, t('memberCount', { count: project.members })) : null,
+        el('span', { class: 'repo-date' }, formatter.format(new Date(project.updated_at)))),
+      el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('projectMenu', { name: project.name }), onclick: (event) => openProjectMenu(event.currentTarget, project) }, icon(ICONS.more, 16)))));
+    if (!shown.length) list.append(el('p', { class: 'hint' }, projects.length ? t('noMatch') : t('noProjects')));
   };
-  const search = el('input', { class: 'input', type: 'search', placeholder: t('searchRepos'), 'aria-label': t('searchRepos'), oninput: (event) => draw(event.currentTarget.value) });
-  const direct = el('input', { class: 'input', type: 'text', placeholder: 'owner/repository', spellcheck: 'false', 'aria-label': t('openByName') });
+  const search = el('input', { class: 'input', type: 'search', placeholder: t('searchProjects'), 'aria-label': t('searchProjects'), oninput: (event) => draw(event.currentTarget.value) });
   draw('');
 
-  shell(
-    el('section', { class: 'card card-wide' },
-      el('div', { class: 'card-head' }, el('h2', {}, t('projectsTitle')), search),
-      list),
-    el('div', { class: 'home-grid' },
-      el('section', { class: 'card' },
-        el('h2', {}, t('openByName')),
-        el('form', {
-          class: 'token-form',
-          onsubmit: (event) => {
-            event.preventDefault();
-            const value = direct.value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '');
-            if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) location.hash = `#/${value}`;
-            else toast(t('invalidRepo'), { type: 'warning' });
-          },
-        }, direct, el('button', { class: 'btn btn-primary', type: 'submit' }, t('open')))),
-      el('section', { class: 'card' },
-        el('h2', {}, t('newProjectTitle')),
-        el('p', {}, t('newProjectText')),
-        el('a', { class: 'btn', href: 'https://github.com/new', target: '_blank', rel: 'noopener' }, t('newProjectButton'), icon(ICONS.external, 12)))));
+  shell(el('section', { class: 'card card-wide' },
+    el('div', { class: 'card-head' },
+      el('h2', {}, t('projectsTitle')),
+      el('div', { class: 'card-tools' },
+        projects.length > 6 ? search : null,
+        el('button', { class: 'btn btn-primary', type: 'button', onclick: newProject }, icon(ICONS.plus, 14), t('newProject')))),
+    list));
+}
+
+async function newProject() {
+  const name = await promptDialog({
+    title: t('newProject'), label: t('projectName'), placeholder: t('projectNamePlaceholder'), confirmLabel: t('create'),
+    validate: (value) => (value.trim() && value.trim().length <= 120 ? null : t('invalidName')),
+  });
+  if (name == null) return;
+  try {
+    const id = await createProject(name.trim());
+    const items = Object.entries(starterFiles(name.trim())).map(([path, text]) => ({ path, deleted: false, isText: true, bytes: encodeUtf8(text) }));
+    await new Remote(id).commit('0', items);
+    location.hash = `#/p/${id}`;
+  } catch (error) {
+    toast(describeError(error), { type: 'error' });
+  }
+}
+
+function openProjectMenu(button, project) {
+  const act = (work) => async () => {
+    try { if (await work() !== false) render(); } catch (error) { toast(describeError(error), { type: 'error' }); }
+  };
+  const items = project.role === 'owner' ? [
+    {
+      label: t('rename'), icon: ICONS.edit,
+      run: act(async () => {
+        const name = await promptDialog({ title: t('rename'), label: t('projectName'), value: project.name, confirmLabel: t('ok'), validate: (value) => (value.trim() ? null : t('invalidName')) });
+        if (name == null) return false;
+        await renameProject(project.id, name.trim());
+        return true;
+      }),
+    },
+    {
+      label: t('deleteProject'), icon: ICONS.trash, danger: true,
+      run: act(async () => {
+        if (!await confirmDialog({ title: t('deleteProject'), message: t('deleteProjectConfirm', { name: project.name }), confirmLabel: t('delete'), danger: true })) return false;
+        await deleteProject(project.id);
+        return true;
+      }),
+    },
+  ] : [
+    {
+      label: t('leaveProject'), icon: ICONS.trash, danger: true,
+      run: act(async () => {
+        if (!await confirmDialog({ title: t('leaveProject'), message: t('leaveProjectConfirm', { name: project.name }), confirmLabel: t('leaveProject'), danger: true })) return false;
+        await removeMember(project.id, session.user.id);
+        return true;
+      }),
+    },
+  ];
+  popupMenu(button, items, { align: 'right' });
 }
 
 // ---------------------------------------------------------------- opening projects
 
-function mount(project, access = null) {
-  const guest = !!(access && access.guest);
+function mount(project) {
+  if (!project.local) document.title = `${project.name} · TeXDesk`;
   mounted = mountWorkspace(root, {
     project,
-    user: guest ? { login: getGuestName(), guest: true } : session.user,
+    user: project.local ? null : session.user,
     onHome: () => { location.hash = '#/'; },
-    onLogout: guest ? () => { removeInvite(project.owner, project.repo); location.hash = '#/'; } : logout,
+    onLogout: logout,
     describeError,
   });
 }
@@ -332,14 +283,11 @@ async function openLocal(id) {
   mount(project);
 }
 
-async function openRepo(route, id, access) {
-  renderLoading(t('openingRepo', { repo: `${route.owner}/${route.repo}` }));
-  guestSession = access.guest;
-  const invite = access.guest ? getInvite(route.owner, route.repo) : null;
+async function openProject(projectId, id) {
+  renderLoading(t('openingProject'));
   const project = new Project({
-    gh: access.gh, owner: route.owner, repo: route.repo, branch: route.branch || (invite && invite.branch) || null,
+    remote: new Remote(projectId), id: projectId,
     labels: { mine: t('conflictMine'), theirs: t('conflictTheirs') },
-    author: access.guest ? guestAuthor(getGuestName()) : null,
   });
   try {
     await project.open((done, total) => {
@@ -347,34 +295,8 @@ async function openRepo(route, id, access) {
     });
   } catch (error) {
     project.stop();
-    if (id !== renderId) return;
-    if (error && error.code === 'empty') return renderEmptyRepo(route, access.gh);
-    // A revoked or expired invite is useless: forget it so the visitor is not stuck on it.
-    if (access.guest && error instanceof GitHubError && error.status === 401) removeInvite(route.owner, route.repo);
     throw error;
   }
   if (id !== renderId) { project.stop(); return; }
-  mount(project, access);
-}
-
-function renderEmptyRepo(route, gh) {
-  const button = el('button', {
-    class: 'btn btn-primary', type: 'button',
-    onclick: async () => {
-      button.disabled = true;
-      try {
-        for (const [path, text] of Object.entries(starterFiles(route.repo))) {
-          await gh.putFile(route.owner, route.repo, path, encodeUtf8(text), `Add ${path}`, route.branch);
-        }
-        render();
-      } catch (error) {
-        button.disabled = false;
-        toast(describeError(error), { type: 'error' });
-      }
-    },
-  }, t('emptyRepoButton'));
-  shell(el('div', { class: 'center-card' },
-    el('h2', {}, t('emptyRepoTitle')),
-    el('p', {}, t('emptyRepoText', { repo: `${route.owner}/${route.repo}` })),
-    el('div', { class: 'row' }, button, el('a', { class: 'btn', href: '#/' }, t('allProjects')))));
+  mount(project);
 }

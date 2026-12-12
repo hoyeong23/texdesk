@@ -1,18 +1,20 @@
-// Project state and synchronisation with a GitHub branch.
+// Project state and synchronisation with the server.
 //
-// Model: every file remembers the blob it was last in sync with (`sha`, `base`). Local edits live in
-// `text`. Saving creates one commit on top of the branch head; when a co-author has pushed in the
-// meantime their commit is pulled first and merged line-by-line (diff3) into the local text.
+// Model: every file remembers the version it was last in sync with (`sha`, `base`). Local edits live in
+// `text`. Saving sends all changes as one revision on top of the revision this browser last saw; when a
+// co-author has saved in the meantime their revision is pulled first and merged line-by-line (diff3)
+// into the local text. The server side is a `remote` object (see Remote in backend.js).
 
 import { diff3Merge } from '../lib/vendor.js';
-import { GitHubError } from './github.js';
 import { cacheBlob, getCachedBlob, loadLocalProject, saveLocalProject } from './store.js';
 import { decodeUtf8, encodeUtf8, gitBlobSha, looksLikeText, readSetting, sleep, writeSetting } from './util.js';
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
-const POLL_MS = 5000;
-const AUTOSAVE_IDLE_MS = 3000;
-const AUTOSAVE_MAX_WAIT_MS = 20000;
+const POLL_MS = 4000;
+const AUTOSAVE_IDLE_MS = 1500;
+const AUTOSAVE_MAX_WAIT_MS = 10000;
+
+const isOffline = (error) => !!(error && error.offline);
 
 export const CONFLICT_MARK = { start: '% <<<<<<<', middle: '% =======', end: '% >>>>>>>' };
 
@@ -51,21 +53,18 @@ async function mapLimit(items, limit, fn) {
 }
 
 export class Project extends EventTarget {
-  /** @param {{gh?: import('./github.js').GitHub, owner?: string, repo?: string, branch?: string, labels?: object}} options */
-  constructor({ gh = null, owner = null, repo = null, branch = null, labels, author = null } = {}) {
+  /** @param {{remote?: import('./backend.js').Remote, id?: string, labels?: object}} options  Without a remote the project lives in this browser only. */
+  constructor({ remote = null, id = null, labels } = {}) {
     super();
-    this.gh = gh;
-    this.owner = owner;
-    this.repo = repo;
-    this.branch = branch;
-    this.local = !gh;
-    this.author = author;
+    this.remote = remote;
+    this.projectId = id;
+    this.local = !remote;
+    this.name = '';
+    this.role = 'owner';
     this.labels = labels || { mine: 'mine', theirs: 'theirs' };
     this.files = new Map();
-    this.headSha = null;
-    this.treeSha = null;
+    this.head = null;
     this.canWrite = true;
-    this.isPrivate = false;
     this.status = 'loading';
     this.lastError = null;
     this.autosave = () => true;
@@ -77,7 +76,7 @@ export class Project extends EventTarget {
     this._stopped = false;
   }
 
-  get id() { return this.local ? 'local' : `${this.owner}/${this.repo}@${this.branch}`; }
+  get id() { return this.local ? 'local' : this.projectId; }
   get draftKey() { return `texdesk.draft:${this.id}`; }
 
   emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
@@ -100,27 +99,12 @@ export class Project extends EventTarget {
   async open(onProgress = () => {}) {
     if (this.local) return this._openLocal();
 
-    const info = await this.gh.repo(this.owner, this.repo);
-    this.isPrivate = !!info.private;
-    this.canWrite = !!(info.permissions && info.permissions.push);
-    if (!this.branch) this.branch = info.default_branch || 'main';
-
-    let head;
-    try {
-      head = await this.gh.branch(this.owner, this.repo, this.branch);
-    } catch (error) {
-      if (error instanceof GitHubError && error.status === 404) {
-        const empty = new Error('empty-repository');
-        empty.code = 'empty';
-        throw empty;
-      }
-      throw error;
-    }
-
-    this.headSha = head.commit.sha;
-    this.treeSha = head.commit.commit.tree.sha;
-    const tree = await this.gh.tree(this.owner, this.repo, this.treeSha);
-    const entries = tree.tree.filter((entry) => entry.type === 'blob');
+    const snapshot = await this.remote.snapshot();
+    this.name = snapshot.name;
+    this.role = snapshot.role;
+    this.canWrite = snapshot.role !== 'viewer';
+    this.head = snapshot.head;
+    const entries = snapshot.entries;
     let done = 0;
     onProgress(0, entries.length);
     await mapLimit(entries, 6, async (entry) => {
@@ -131,12 +115,13 @@ export class Project extends EventTarget {
     this._refreshStatus();
     if (this.dirtyFiles().length) this._scheduleAutosave();
     this._startPolling();
+    this.remote.watch(() => { if (!this._stopped && this.status !== 'saving') this.pull().catch(() => {}); });
   }
 
   async _fetchBlob(sha) {
     const cached = await getCachedBlob(sha);
     if (cached) return cached;
-    const bytes = await this.gh.blob(this.owner, this.repo, sha);
+    const bytes = await this.remote.blob(sha);
     cacheBlob(sha, bytes);
     return bytes;
   }
@@ -148,7 +133,7 @@ export class Project extends EventTarget {
       return file;
     }
     const bytes = await this._fetchBlob(entry.sha);
-    if (looksLikeText(entry.path, bytes)) {
+    if (entry.text ?? looksLikeText(entry.path, bytes)) {
       const { text, eol } = normalizeEol(decodeUtf8(bytes));
       file.binary = false;
       file.base = text;
@@ -318,11 +303,12 @@ export class Project extends EventTarget {
       if (this._stopped) return;
       if (document.visibilityState === 'visible' && navigator.onLine !== false) {
         try {
-          const sha = await this.gh.headSha(this.owner, this.repo, this.branch);
-          if (sha !== this.headSha && this.status !== 'saving') await this.pull();
+          const head = await this.remote.head();
+          if (head !== this.head && this.status !== 'saving') await this.pull();
           else if (this.status === 'offline') this._refreshStatus();
         } catch (error) {
-          if (error instanceof GitHubError && error.status === 0) this.setStatus('offline', error);
+          if (isOffline(error)) this.setStatus('offline', error);
+          else if (error && error.code === 'tex_not_member') { this.setStatus('error', error); this.emit('access-lost'); return; }
         }
       }
       if (!this._stopped) this._pollTimer = setTimeout(tick, POLL_MS);
@@ -343,6 +329,7 @@ export class Project extends EventTarget {
     clearTimeout(this._autosaveTimer);
     clearTimeout(this._draftTimer);
     if (this._onVisible) document.removeEventListener('visibilitychange', this._onVisible);
+    if (this.remote) this.remote.stop();
   }
 
   // ---------------------------------------------------------------- pull
@@ -353,14 +340,14 @@ export class Project extends EventTarget {
   }
 
   async _pull() {
-    const head = await this.gh.branch(this.owner, this.repo, this.branch);
-    if (head.commit.sha === this.headSha) return false;
+    const have = [...this.files.values()].filter((file) => !file.binary && file.sha).map((file) => file.sha);
+    const snapshot = await this.remote.snapshot(have);
+    if (snapshot.head === this.head) return false;
 
     const previous = this.status;
     this.setStatus('pulling');
     try {
-      const tree = await this.gh.tree(this.owner, this.repo, head.commit.commit.tree.sha);
-      const remote = new Map(tree.tree.filter((entry) => entry.type === 'blob').map((entry) => [entry.path, entry]));
+      const remote = new Map(snapshot.entries.map((entry) => [entry.path, entry]));
 
       // Download everything that changed before touching local state, so the merge below is atomic.
       const incoming = new Map();
@@ -398,7 +385,7 @@ export class Project extends EventTarget {
 
       for (const [path, local] of [...this.files]) {
         if (remote.has(path) || local.sha == null) continue;
-        // Deleted on GitHub. Unsaved local edits survive as a new file; otherwise the file goes away.
+        // Deleted by a co-author. Unsaved local edits survive as a new file; otherwise the file goes away.
         if (!local.deleted && this.isDirty(local)) {
           local.sha = null;
           local.base = local.binary ? null : '';
@@ -409,30 +396,29 @@ export class Project extends EventTarget {
         structure = true;
       }
 
-      this.headSha = head.commit.sha;
-      this.treeSha = head.commit.commit.tree.sha;
+      this.head = snapshot.head;
+      this.name = snapshot.name;
       this.saveDraftsNow();
       this.status = previous;
       this._refreshStatus();
-      const author = head.commit.commit && head.commit.commit.author ? head.commit.commit.author.name : null;
-      this.emit('remote-change', { changed, structure, conflicts, author });
+      this.emit('remote-change', { changed, structure, conflicts, author: snapshot.author });
       if (structure) this.emit('tree');
       if (this.dirtyFiles().length) this._scheduleAutosave();
       return true;
     } catch (error) {
       this.status = previous;
-      this.setStatus(error instanceof GitHubError && error.status === 0 ? 'offline' : 'error', error);
+      this.setStatus(isOffline(error) ? 'offline' : 'error', error);
       throw error;
     }
   }
 
   // ---------------------------------------------------------------- push
 
-  /** Pull if needed, then commit every local change in one commit. Resolves to true when a commit was made. */
-  sync(message = null) {
+  /** Saves every local change as one revision, merging in co-authors' saves first when needed. Resolves to true when something was saved. */
+  sync() {
     clearTimeout(this._autosaveTimer);
     if (this.local) return this._enqueue(() => this._saveLocal());
-    return this._enqueue(() => this._push(message));
+    return this._enqueue(() => this._push());
   }
 
   async _saveLocal() {
@@ -450,55 +436,38 @@ export class Project extends EventTarget {
     return true;
   }
 
-  async _push(message) {
+  async _push() {
     if (!this.canWrite) return false;
     if (!this.dirtyFiles().length) { this._firstDirtyAt = 0; return false; }
 
-    for (let attempt = 0; attempt < 4; attempt++) {
-      await this._pull();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt > 0) await this._pull(); // a co-author saved first: merge their revision, then try again
       const dirty = this.dirtyFiles();
       if (!dirty.length) { this._firstDirtyAt = 0; this._refreshStatus(); return false; }
 
       this.setStatus('saving');
       try {
-        // Snapshot first: the user keeps typing while the requests are in flight.
+        // Snapshot first: the user keeps typing while the request is in flight.
         const snapshot = dirty.map((file) => ({
           file,
           path: file.path,
           deleted: file.deleted,
+          isText: !file.binary,
           text: file.binary ? null : file.text,
           bytes: file.deleted ? null : file.binary ? file.bytes : encodeUtf8(file.eol === '\r\n' ? file.text.replace(/\n/g, '\r\n') : file.text),
         }));
 
-        const entries = [];
-        await mapLimit(snapshot, 4, async (item) => {
-          if (item.deleted) {
-            entries.push({ path: item.path, mode: '100644', type: 'blob', sha: null });
-            return;
-          }
-          item.sha = await this.gh.createBlob(this.owner, this.repo, item.bytes);
-          cacheBlob(item.sha, item.bytes);
-          entries.push({ path: item.path, mode: '100644', type: 'blob', sha: item.sha });
-        });
-
-        const tree = await this.gh.createTree(this.owner, this.repo, this.treeSha, entries);
-        const commit = await this.gh.createCommit(this.owner, this.repo, message || describeChanges(snapshot), tree.sha, [this.headSha], this.author);
-        try {
-          await this.gh.updateRef(this.owner, this.repo, this.branch, commit.sha);
-        } catch (error) {
-          if (error instanceof GitHubError && (error.status === 422 || error.status === 409)) {
-            // A co-author pushed between our pull and our push: pull their commit and try again.
-            this.status = 'dirty';
-            await sleep(300 * (attempt + 1));
-            continue;
-          }
-          throw error;
+        const result = await this.remote.commit(this.head, snapshot);
+        if (!result.ok) {
+          this.status = 'dirty';
+          await sleep(200 * (attempt + 1));
+          continue;
         }
 
-        this.headSha = commit.sha;
-        this.treeSha = tree.sha;
+        this.head = result.head;
         for (const item of snapshot) {
-          if (item.deleted) { this.files.delete(item.path); continue; }
+          if (item.deleted) { if (this.files.get(item.path) === item.file) this.files.delete(item.path); continue; }
+          cacheBlob(item.sha, item.bytes);
           item.file.sha = item.sha;
           if (item.file.binary) item.file.pending = item.file.bytes !== item.bytes;
           else item.file.base = item.text;
@@ -507,29 +476,22 @@ export class Project extends EventTarget {
         this.status = 'synced';
         this._refreshStatus();
         this.saveDraftsNow();
-        this.emit('saved', { sha: commit.sha, count: snapshot.length });
+        this.emit('saved', { head: result.head, count: snapshot.length });
         if (this.dirtyFiles().length) this._scheduleAutosave();
         return true;
       } catch (error) {
         this.status = 'dirty';
-        this.setStatus(error instanceof GitHubError && error.status === 0 ? 'offline' : 'error', error);
+        this.setStatus(isOffline(error) ? 'offline' : 'error', error);
         throw error;
       }
     }
-    const error = new Error('could not save: the branch kept changing');
+    const error = new Error('could not save: the project kept changing');
     this.setStatus('error', error);
     throw error;
   }
 }
 
-function describeChanges(snapshot) {
-  const names = snapshot.map((item) => item.path.split('/').pop());
-  const verb = snapshot.every((item) => item.deleted) ? 'Delete' : snapshot.every((item) => item.file.sha == null) ? 'Add' : 'Update';
-  if (names.length <= 3) return `${verb} ${names.join(', ')}`;
-  return `${verb} ${names.length} files`;
-}
-
-/** A starter paper, used for the demo project and for empty repositories. */
+/** A starter paper, used for the demo project and for new projects. */
 export function starterFiles(title = 'Paper Title') {
   const main = String.raw`\documentclass[11pt]{article}
 \usepackage[margin=1in]{geometry}

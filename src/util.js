@@ -72,6 +72,10 @@ export const ICONS = {
   external: 'M14 4h6v6|M20 4l-9 9|M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
   copy: 'M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z|M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
   home: 'M4 11l8-7 8 7|M6 10v9h12v-9',
+  plus: 'M12 5v14|M5 12h14',
+  edit: 'M4 20h4l10-10-4-4L4 16z|M13 7l4 4',
+  trash: 'M4 7h16|M9 7V4h6v3|M6 7l1 13h10l1-13',
+  users: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z|M2.5 20a6.5 6.5 0 0 1 13 0|M16 4.3a3.5 3.5 0 0 1 0 6.4|M18 14.5a6.5 6.5 0 0 1 3.5 5.5',
 };
 
 export function debounce(fn, wait) {

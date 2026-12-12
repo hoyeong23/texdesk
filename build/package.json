@@ -14,10 +14,14 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.3",
+    "@electric-sql/pglite": "^0.6.3",
     "@lezer/highlight": "^1.2.5",
     "esbuild": "^0.28.2",
     "fflate": "^0.8.4",
     "node-diff3": "^4.0.0",
     "pdfjs-dist": "^6.5.438"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0"
   }
 }
