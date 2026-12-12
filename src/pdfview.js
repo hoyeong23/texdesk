@@ -12,10 +12,27 @@ const PX_PER_POINT = 96 / 72;
 const PADDING = 32; // .pdf-pages has 16px on every side
 
 export class PdfView {
-  /** @param {{onZoom?: (percent: number, fit: 'width'|'height'|null) => void, fit?: 'width'|'height'|null, percent?: number}} options */
-  constructor(container, { onZoom = () => {}, fit = 'width', percent = 100 } = {}) {
+  /**
+   * @param {{onZoom?: (percent: number, fit: 'width'|'height'|null) => void, fit?: 'width'|'height'|null, percent?: number,
+   *          onPick?: (place: {page: number, x: number, y: number, word: string}) => void}} options
+   *        `onPick`: the reader double-clicked or Ctrl+clicked; x and y are PDF points from the page's top left corner.
+   */
+  constructor(container, { onZoom = () => {}, onPick = () => {}, fit = 'width', percent = 100 } = {}) {
     this.container = container;
     this.onZoom = onZoom;
+    this.onPick = onPick;
+    const pick = (event) => {
+      const node = event.target instanceof Element ? event.target.closest('.pdf-page') : null;
+      if (!node || !this.doc || !this.scale) return;
+      event.preventDefault();
+      const selection = window.getSelection();
+      if (selection) selection.removeAllRanges();
+      const box = node.getBoundingClientRect();
+      const scale = box.width / (node.offsetWidth || box.width) * this.scale;
+      this._pick(Number(node.dataset.page), (event.clientX - box.left) / scale, (event.clientY - box.top) / scale);
+    };
+    container.addEventListener('dblclick', pick);
+    container.addEventListener('click', (event) => { if (event.ctrlKey || event.metaKey) pick(event); });
     this.pagesEl = el('div', { class: 'pdf-pages' });
     container.append(this.pagesEl);
     this.doc = null;
@@ -33,6 +50,35 @@ export class PdfView {
   }
 
   get hasDocument() { return !!this.doc; }
+
+  async _pick(number, x, y) {
+    let word = '';
+    try { word = await this._wordAt(number, x, y); } catch { /* the place alone is enough */ }
+    this.onPick({ page: number, x, y, word });
+  }
+
+  /** The word printed at a point of a page, or '' (figures, formulas and some fonts give nothing usable). */
+  async _wordAt(number, x, y) {
+    const page = await this.doc.getPage(number);
+    const height = page.getViewport({ scale: 1 }).height;
+    const content = await page.getTextContent();
+    for (const item of content.items) {
+      if (!item.str || !item.width) continue;
+      const left = item.transform[4];
+      const baseline = height - item.transform[5];
+      const size = item.height || Math.abs(item.transform[3]) || 10;
+      if (x < left || x > left + item.width || y < baseline - size * 1.1 || y > baseline + size * 0.4) continue;
+      const at = Math.min(item.str.length - 1, Math.max(0, Math.floor(((x - left) / item.width) * item.str.length)));
+      const isWord = (ch) => /[\p{L}\p{N}]/u.test(ch);
+      if (!isWord(item.str[at])) return '';
+      let from = at;
+      let to = at + 1;
+      while (from > 0 && isWord(item.str[from - 1])) from--;
+      while (to < item.str.length && isWord(item.str[to])) to++;
+      return item.str.slice(from, to);
+    }
+    return '';
+  }
   get pageCount() { return this.doc ? this.doc.numPages : 0; }
 
   async show(bytes) {

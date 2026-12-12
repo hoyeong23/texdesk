@@ -8,9 +8,23 @@ import {
   highlightSpecialChars, history, historyKeymap, indentOnInput, indentUnit, indentWithTab, keymap, lineNumbers,
   lintGutter, search, searchKeymap, setDiagnostics, snippetCompletion, stex, syntaxHighlighting, tags,
 } from '../lib/vendor.js';
+import { hoverPreview } from './preview.js';
 import { extensionOf } from './util.js';
 
 const remoteChange = Annotation.define();
+
+// A line lit up for a moment after a jump from the PDF, so the eye finds it.
+const setFlash = StateEffect.define();
+const flashField = StateField.define({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    for (const effect of transaction.effects) {
+      if (effect.is(setFlash)) return effect.value == null ? Decoration.none : Decoration.set([Decoration.line({ class: 'cm-flash-line' }).range(effect.value)]);
+    }
+    return transaction.docChanged ? Decoration.none : value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
 
 // Colours come from CSS variables, so one style serves the light and the dark theme.
 const highlight = HighlightStyle.define([
@@ -50,6 +64,7 @@ const theme = EditorView.theme({
   '.cm-button': { backgroundImage: 'none', backgroundColor: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)', borderRadius: '6px' },
   '.cm-searchMatch': { backgroundColor: 'var(--editor-match)', outline: '1px solid var(--border-strong)' },
   '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--editor-selection)' },
+  '.cm-flash-line': { backgroundColor: 'var(--editor-flash)' },
   '.cm-comment': { backgroundColor: 'var(--comment-bg)', borderBottom: '2px solid var(--comment-line)', cursor: 'pointer' },
   '.cm-comment-active': { backgroundColor: 'var(--comment-active)' },
   '.cm-peer-caret': { position: 'relative', borderLeft: '2px solid', marginLeft: '-1px', marginRight: '-1px', pointerEvents: 'none' },
@@ -270,7 +285,8 @@ export class Editor {
    *          onSelection?: () => void, onCommentClick?: (id: string) => void, onAddComment?: () => void}} hooks
    */
   constructor(parent, hooks) {
-    this.hooks = { onSelection: () => {}, onCommentClick: () => {}, onAddComment: () => {}, ...hooks };
+    this.hooks = { onSelection: () => {}, onCommentClick: () => {}, onAddComment: () => {}, getPreviewContext: () => ({ sources: [], folders: [], getFile: () => null }), ...hooks };
+    this._flashTimer = null;
     this.states = new Map();
     this.path = null;
     this.wrap = new Compartment();
@@ -286,7 +302,8 @@ export class Editor {
       EditorState.allowMultipleSelections.of(true), indentOnInput(), bracketMatching(), closeBrackets(),
       highlightActiveLine(), highlightSelectionMatches(), search({ top: true }), lintGutter(),
       indentUnit.of('  '), EditorState.tabSize.of(2),
-      syntaxHighlighting(highlight), theme, commentField, peerField,
+      syntaxHighlighting(highlight), theme, commentField, peerField, flashField,
+      isTex ? hoverPreview(() => this.hooks.getPreviewContext()) : [],
       isTex ? StreamLanguage.define(stex) : [],
       isTex ? autocompletion({ override: [completionSource(this.hooks.getProjectData)], icons: false }) : [],
       this.wrap.of(this.wrapEnabled ? EditorView.lineWrapping : []),
@@ -361,6 +378,32 @@ export class Editor {
     const line = doc.line(Math.min(Math.max(1, lineNumber), doc.lines));
     this.view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'center' }) });
     this.view.focus();
+  }
+
+  /**
+   * Go to a line and light it up briefly. If `word` occurs on that line (or right next to it), select it:
+   * TeX only knows the line a piece of the PDF came from, and the word narrows it down.
+   */
+  reveal(lineNumber, word = '') {
+    const doc = this.view.state.doc;
+    const number = Math.min(Math.max(1, lineNumber), doc.lines);
+    let line = doc.line(number);
+    let selection = { anchor: line.from };
+    if (word && word.length > 1) {
+      for (const offset of [0, -1, 1, -2, 2]) {
+        const candidate = number + offset >= 1 && number + offset <= doc.lines ? doc.line(number + offset) : null;
+        const at = candidate ? candidate.text.indexOf(word) : -1;
+        if (at >= 0) {
+          line = candidate;
+          selection = { anchor: line.from + at, head: line.from + at + word.length };
+          break;
+        }
+      }
+    }
+    this.view.dispatch({ selection, effects: [EditorView.scrollIntoView(selection.anchor, { y: 'center' }), setFlash.of(line.from)] });
+    this.view.focus();
+    clearTimeout(this._flashTimer);
+    this._flashTimer = setTimeout(() => { this.view.dispatch({ effects: setFlash.of(null) }); }, 1600);
   }
 
   /** Mark compile errors and warnings in the gutter of the open file. */

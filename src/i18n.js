@@ -74,6 +74,20 @@ const STRINGS = {
   usageOf: ['{used} / {limit} · 남은 용량 {left}', '{used} of {limit} · {left} left'],
   usageNote: ['프로젝트 {projects}개 · 회원 {members}명. 데이터베이스 수치에는 Supabase가 기본으로 쓰는 공간이 포함됩니다. 그중 현재 글 {text}, 변경 기록 {history}.', '{projects} projects · {members} members. The database figure includes what Supabase itself uses. Of it, current text is {text} and history {history}.'],
 
+  // ---- hover previews, editor colours, PDF to source
+  editorTheme: ['편집기 색', 'Editor colours'],
+  editorThemeDefault: ['기본 (화면 테마 따름)', 'Default (follows the theme)'],
+  editorThemePaper: ['종이', 'Paper'],
+  hoverPreview: ['수식·표·그림 미리보기', 'Preview maths, tables and figures'],
+  hoverPreviewNote: ['편집기에서 수식, 표, \\includegraphics 위에 마우스를 올리면 미리보기가 뜹니다.', 'Hover over a formula, a table or \\includegraphics in the editor.'],
+  previewNoFile: ['"{path}" 파일을 프로젝트에서 찾지 못했습니다.', 'No file "{path}" in the project.'],
+  previewNoPicture: ['"{path}"은(는) 미리 볼 수 없는 형식입니다.', '"{path}" cannot be previewed.'],
+  previewPages: ['{count}쪽 중 첫 쪽', 'first of {count} pages'],
+  previewTableNote: ['대략적인 미리보기입니다. 실제 모양은 컴파일 결과를 보세요.', 'An approximation. Compile to see the real layout.'],
+  previewPartial: ['일부는 미리보기로 표현하지 못했습니다:', 'Part of this could not be previewed:'],
+  syncUnavailable: ['다시 컴파일하면 PDF에서 원본 위치로 이동할 수 있습니다.', 'Compile again to jump from the PDF to the source.'],
+  syncNoSource: ['이 위치에 해당하는 원본 줄을 찾지 못했습니다.', 'No source line was found for this spot.'],
+
   // ---- comments and presence
   comments: ['메모', 'Comments'],
   addComment: ['메모 남기기', 'Add comment'],

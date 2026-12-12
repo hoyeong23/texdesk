@@ -28,6 +28,7 @@
   --editor-active: rgba(40, 70, 55, 0.055);
   --editor-selection: #a9cdfb;
   --editor-match: rgba(120, 160, 40, 0.2);
+  --editor-flash: rgba(255, 196, 0, 0.32);
   --comment-bg: rgba(255, 200, 30, 0.3);
   --comment-active: rgba(255, 170, 0, 0.55);
   --comment-line: #e0a100;
@@ -67,6 +68,7 @@
   --editor-active: rgba(255, 255, 255, 0.045);
   --editor-selection: #23508c;
   --editor-match: rgba(170, 210, 110, 0.17);
+  --editor-flash: rgba(255, 200, 60, 0.26);
   --comment-bg: rgba(255, 200, 30, 0.2);
   --comment-active: rgba(255, 180, 0, 0.42);
   --comment-line: #c08a00;
@@ -532,3 +534,114 @@ button.commit { background: none; border: 0; font: inherit; text-align: left; cu
 .usage-head { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
 .usage-figures { color: var(--fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .progress-bar.progress-warn { background: var(--warn); }
+
+/* ---------- editor colour schemes ----------
+   Each scheme recolours the source editor only (text, syntax, its tooltips and search bar); the rest of the app keeps
+   the light or dark theme. data-editor-tone carries what the schemes of one brightness share. */
+:root[data-editor-tone="light"] .editor-host {
+  color-scheme: light;
+  --editor-match: rgba(120, 160, 40, 0.22); --editor-flash: rgba(255, 196, 0, 0.32);
+  --comment-bg: rgba(255, 200, 30, 0.3); --comment-active: rgba(255, 170, 0, 0.55); --comment-line: #e0a100;
+  --shadow: 0 8px 28px rgba(20, 30, 25, 0.14);
+}
+:root[data-editor-tone="dark"] .editor-host {
+  color-scheme: dark;
+  --editor-match: rgba(170, 210, 110, 0.2); --editor-flash: rgba(255, 200, 60, 0.26);
+  --comment-bg: rgba(255, 200, 30, 0.2); --comment-active: rgba(255, 180, 0, 0.42); --comment-line: #c08a00;
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+}
+:root[data-editor-theme="github-light"] .editor-host {
+  --editor-bg: #ffffff; --fg: #24292f; --fg-muted: #57606a; --fg-faint: #8c959f;
+  --surface: #f6f8fa; --surface-2: #ffffff; --bg: #ffffff; --border: #d0d7de; --border-strong: #d0d7de;
+  --editor-selection: #b6d7ff; --editor-active: rgba(175, 184, 193, 0.16);
+  --tok-command: #0550ae; --tok-keyword: #cf222e; --tok-env: #116329; --tok-string: #0a3069; --tok-comment: #6e7781;
+  --tok-number: #0550ae; --tok-math: #8250df; --tok-bracket: #57606a; --tok-error: #cf222e;
+}
+:root[data-editor-theme="solarized-light"] .editor-host {
+  --editor-bg: #fdf6e3; --fg: #586e75; --fg-muted: #657b83; --fg-faint: #93a1a1;
+  --surface: #eee8d5; --surface-2: #fdf6e3; --bg: #fdf6e3; --border: #ddd6c1; --border-strong: #ddd6c1;
+  --editor-selection: #c5dce6; --editor-active: rgba(147, 161, 161, 0.14);
+  --tok-command: #268bd2; --tok-keyword: #859900; --tok-env: #2aa198; --tok-string: #cb4b16; --tok-comment: #93a1a1;
+  --tok-number: #d33682; --tok-math: #6c71c4; --tok-bracket: #839496; --tok-error: #dc322f;
+}
+:root[data-editor-theme="gruvbox-light"] .editor-host {
+  --editor-bg: #fbf1c7; --fg: #3c3836; --fg-muted: #665c54; --fg-faint: #a89984;
+  --surface: #f2e5bc; --surface-2: #fbf1c7; --bg: #fbf1c7; --border: #d5c4a1; --border-strong: #d5c4a1;
+  --editor-selection: #c9d6c0; --editor-active: rgba(168, 153, 132, 0.18);
+  --tok-command: #076678; --tok-keyword: #9d0006; --tok-env: #427b58; --tok-string: #79740e; --tok-comment: #928374;
+  --tok-number: #8f3f71; --tok-math: #af3a03; --tok-bracket: #7c6f64; --tok-error: #cc241d;
+}
+:root[data-editor-theme="paper"] .editor-host {
+  --editor-bg: #f8f1e3; --fg: #4a3f35; --fg-muted: #7a6a5c; --fg-faint: #a89a8a;
+  --surface: #fffaf0; --surface-2: #f8f1e3; --bg: #f8f1e3; --border: #e2d6c0; --border-strong: #e2d6c0;
+  --editor-selection: #c9d9ee; --editor-active: rgba(120, 90, 50, 0.07);
+  --tok-command: #1f5f8b; --tok-keyword: #8c4a8c; --tok-env: #3d6b4f; --tok-string: #a0522d; --tok-comment: #a09382;
+  --tok-number: #a0522d; --tok-math: #9b2d4f; --tok-bracket: #7a6a5c; --tok-error: #b3261e;
+}
+:root[data-editor-theme="one-dark"] .editor-host {
+  --editor-bg: #282c34; --fg: #abb2bf; --fg-muted: #9198a5; --fg-faint: #636d83;
+  --surface: #21252b; --surface-2: #282c34; --bg: #282c34; --border: #3b4048; --border-strong: #3b4048;
+  --editor-selection: #3f5380; --editor-active: rgba(255, 255, 255, 0.045);
+  --tok-command: #61afef; --tok-keyword: #c678dd; --tok-env: #98c379; --tok-string: #e5c07b; --tok-comment: #7f848e;
+  --tok-number: #d19a66; --tok-math: #e06c75; --tok-bracket: #9198a5; --tok-error: #f44747;
+}
+:root[data-editor-theme="dracula"] .editor-host {
+  --editor-bg: #282a36; --fg: #f8f8f2; --fg-muted: #c3c5d4; --fg-faint: #6f7fb0;
+  --surface: #21222c; --surface-2: #282a36; --bg: #282a36; --border: #44475a; --border-strong: #44475a;
+  --editor-selection: #4d5b8c; --editor-active: rgba(255, 255, 255, 0.05);
+  --tok-command: #8be9fd; --tok-keyword: #ff79c6; --tok-env: #50fa7b; --tok-string: #f1fa8c; --tok-comment: #7483b8;
+  --tok-number: #bd93f9; --tok-math: #ffb86c; --tok-bracket: #c3c5d4; --tok-error: #ff5555;
+}
+:root[data-editor-theme="monokai"] .editor-host {
+  --editor-bg: #272822; --fg: #f8f8f2; --fg-muted: #c5c5bd; --fg-faint: #8a8672;
+  --surface: #1e1f1c; --surface-2: #272822; --bg: #272822; --border: #49483e; --border-strong: #49483e;
+  --editor-selection: #4c5a7d; --editor-active: rgba(255, 255, 255, 0.05);
+  --tok-command: #66d9ef; --tok-keyword: #f92672; --tok-env: #a6e22e; --tok-string: #e6db74; --tok-comment: #8f8b76;
+  --tok-number: #ae81ff; --tok-math: #fd971f; --tok-bracket: #c5c5bd; --tok-error: #ff6188;
+}
+:root[data-editor-theme="nord"] .editor-host {
+  --editor-bg: #2e3440; --fg: #d8dee9; --fg-muted: #a7b1c2; --fg-faint: #6c7a96;
+  --surface: #272c36; --surface-2: #2e3440; --bg: #2e3440; --border: #434c5e; --border-strong: #434c5e;
+  --editor-selection: #4a6288; --editor-active: rgba(255, 255, 255, 0.045);
+  --tok-command: #88c0d0; --tok-keyword: #81a1c1; --tok-env: #a3be8c; --tok-string: #ebcb8b; --tok-comment: #7b88a1;
+  --tok-number: #b48ead; --tok-math: #d08770; --tok-bracket: #a7b1c2; --tok-error: #bf616a;
+}
+:root[data-editor-theme="solarized-dark"] .editor-host {
+  --editor-bg: #002b36; --fg: #93a1a1; --fg-muted: #839496; --fg-faint: #586e75;
+  --surface: #073642; --surface-2: #002b36; --bg: #002b36; --border: #0f4a5a; --border-strong: #0f4a5a;
+  --editor-selection: #1a5a70; --editor-active: rgba(255, 255, 255, 0.04);
+  --tok-command: #268bd2; --tok-keyword: #859900; --tok-env: #2aa198; --tok-string: #cb4b16; --tok-comment: #657b83;
+  --tok-number: #d33682; --tok-math: #8c90d8; --tok-bracket: #839496; --tok-error: #dc322f;
+}
+:root[data-editor-theme="tokyo-night"] .editor-host {
+  --editor-bg: #1a1b26; --fg: #c0caf5; --fg-muted: #a9b1d6; --fg-faint: #565f89;
+  --surface: #16161e; --surface-2: #1a1b26; --bg: #1a1b26; --border: #2f3549; --border-strong: #2f3549;
+  --editor-selection: #33467c; --editor-active: rgba(255, 255, 255, 0.04);
+  --tok-command: #7aa2f7; --tok-keyword: #bb9af7; --tok-env: #9ece6a; --tok-string: #e0af68; --tok-comment: #6b7499;
+  --tok-number: #ff9e64; --tok-math: #f7768e; --tok-bracket: #a9b1d6; --tok-error: #ff5f6e;
+}
+:root[data-editor-theme] .editor-pane { background: transparent; }
+:root[data-editor-theme] .editor-host { background: var(--editor-bg); }
+
+/* ---------- hover previews (maths, tables, figures) ---------- */
+.tex-preview { max-width: min(620px, 80vw); max-height: min(420px, 60vh); overflow: auto; padding: 10px 14px; font-family: var(--sans); font-size: 13px; line-height: 1.45; color: var(--fg); }
+.tex-preview .katex { font-size: 1.12em; }
+.tex-preview .katex-display { margin: 0.2em 0; }
+.tp-formula { text-align: center; }
+.tex-preview-math:not(:has(.katex-display)) .tp-formula { text-align: left; }
+.tp-note { margin-top: 6px; font-size: 11.5px; color: var(--fg-muted); }
+.tp-note:first-child { margin-top: 0; }
+.tp-image { display: block; max-width: min(520px, 72vw); max-height: 320px; margin: 0 auto; background: #fff; border: 1px solid var(--border); border-radius: 4px; }
+.tp-table { border-collapse: collapse; margin: 2px auto; font-size: 12.5px; }
+.tp-table td { padding: 3px 9px; vertical-align: middle; white-space: nowrap; }
+.tp-table td.tp-wrap { white-space: normal; min-width: 90px; max-width: 260px; }
+.tp-table .tp-left { text-align: left; } .tp-table .tp-center { text-align: center; } .tp-table .tp-right { text-align: right; }
+.tp-table td.tp-bar-left { border-left: 1px solid currentColor; }
+.tp-table td.tp-bar-right { border-right: 1px solid currentColor; }
+.tp-table td.tp-top { border-top: 1px solid currentColor; }
+.tp-table td.tp-top-heavy { border-top: 2px solid currentColor; }
+.tp-table tr.tp-bottom td { border-bottom: 1px solid currentColor; }
+.tp-table tr.tp-bottom-heavy td { border-bottom: 2px solid currentColor; }
+.tp-table .katex { font-size: 1em; }
+.tp-ref { color: var(--fg-muted); font-size: 0.9em; }
+.tp-stack { display: inline-block; vertical-align: middle; text-align: center; }

@@ -8,6 +8,9 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 - **변경 기록** — 파일별 이전 버전을 보고 되돌릴 수 있습니다.
 - **메모** — 글자를 선택해 메모를 남기고, 답글을 달고, 해결됨으로 표시합니다.
 - **접속자 표시** — 지금 같은 프로젝트를 보고 있는 멤버와 그 사람의 커서 위치가 보입니다.
+- **미리보기** — 편집기에서 수식, 표, 그림 명령 위에 마우스를 올리면 렌더링된 모습이 뜹니다.
+- **PDF에서 원본으로** — PDF를 더블클릭(또는 Ctrl+클릭)하면 편집기가 그 부분의 원본 줄로 이동합니다.
+- **편집기 색 테마** — Dracula, Solarized, Nord 등 열 가지 색 조합을 고를 수 있습니다.
 
 ## 쓰는 법
 
@@ -33,6 +36,15 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 - 메모는 선택한 글자를 기억해 두었다가 그 글자를 찾아 표시합니다. 메모가 달린 글자를 편집기에서 고치면 메모도 따라갑니다. 글자를 통째로 지우면 메모는 목록에만 "원문이 바뀜"으로 남습니다.
 - 다른 멤버가 같은 프로젝트를 열고 있으면 위쪽에 이름 첫 글자가 든 동그라미가 뜨고, 편집기에는 그 사람의 커서와 선택 영역이 색으로 표시됩니다. 동그라미를 누르면 그 사람이 보고 있는 곳으로 이동합니다. 위치는 2~3초마다 갱신됩니다.
 
+### 미리보기, PDF에서 원본으로, 색 테마
+
+- **수식**: `$...$`, `\[...\]`, `equation`·`align` 같은 환경 위에 마우스를 올리면 렌더링된 수식이 뜹니다. 프로젝트 안의 `\newcommand` 정의도 반영합니다. TeX을 돌리는 것이 아니라 KaTeX로 그리므로, 일부 패키지 명령은 표현되지 않을 수 있습니다(그 경우 미리보기 아래에 알려 줍니다).
+- **표**: `tabular` 안에 마우스를 올리면 표 모양이 뜹니다. 줄, 정렬, `\multicolumn`, `\multirow`를 반영한 대략적인 모습입니다.
+- **그림**: `\includegraphics{...}` 위에 마우스를 올리면 그림이 뜹니다(PNG, JPG, PDF 첫 쪽 등). `\graphicspath`도 따릅니다.
+- 미리보기는 설정(오른쪽 위 ≡)의 **수식·표·그림 미리보기**에서 끌 수 있습니다.
+- **PDF → 원본**: 컴파일한 뒤 PDF의 글자를 더블클릭하거나 Ctrl+클릭하면 편집기가 해당 파일의 그 줄을 열고 잠깐 강조합니다. 클릭한 단어가 그 줄에 있으면 단어를 선택합니다. 컴파일 후에 원본을 고쳤다면 줄이 조금 어긋날 수 있으니 다시 컴파일하세요.
+- **편집기 색**: 설정의 **편집기 색**에서 고릅니다. 편집기 영역만 바뀌고 나머지 화면은 밝게/어둡게 테마를 따릅니다.
+
 ### 단축키
 
 | 동작 | 방법 |
@@ -42,6 +54,7 @@ Overleaf처럼 쓰는 브라우저용 LaTeX 편집기입니다. 화면은 GitHub
 | 굵게 / 기울임 | `Ctrl+B` / `Ctrl+I` |
 | 찾기 / 바꾸기 | `Ctrl+F` |
 | 메모 남기기 | 글자 선택 후 `Ctrl+Alt+M` |
+| PDF에서 원본 줄로 이동 | PDF 더블클릭 또는 `Ctrl+클릭` |
 | PDF 크기 | 미리보기 위쪽의 ↔(너비 맞춤) · ↕(높이 맞춤) · 돋보기, 또는 배율 글자를 눌러 선택 |
 | 자동완성 | `\` 입력, `\cite{` · `\ref{` · `\includegraphics{` 안에서는 프로젝트의 키·라벨·파일 |
 | 그림 올리기 | 파일 목록에 끌어다 놓기 또는 올리기 버튼 |
@@ -112,7 +125,9 @@ src/account.js          계정 대화상자, 오류 문구
 src/compiler.js         TeX 엔진 호출, 로그 해석
 src/editor.js           CodeMirror 6 편집기, LaTeX 자동완성
 src/pdfview.js          PDF.js 미리보기
-lib/                    묶어 둔 서드파티 라이브러리 (CodeMirror, PDF.js, node-diff3, fflate, supabase-js)
+src/preview.js          수식·표·그림 마우스 오버 미리보기
+src/synctex.js          PDF 위치를 원본 줄로 바꾸는 SyncTeX 해석
+lib/                    묶어 둔 서드파티 라이브러리 (CodeMirror, PDF.js, KaTeX, node-diff3, fflate, supabase-js)
 vendor/texlyre-busytex  TeX 엔진 JS 래퍼
 tests/                  로컬 가짜 서버와 권한 규칙 검사
 ```
@@ -120,4 +135,4 @@ tests/                  로컬 가짜 서버와 권한 규칙 검사
 ## 라이선스
 
 AGPL-3.0-or-later. TeX 엔진으로 [TeXlyre BusyTeX](https://github.com/TeXlyre/texlyre-busytex)(AGPL-3.0)를 사용하며, 이는 [BusyTeX](https://github.com/busytex/busytex)(MIT)에서 파생되었습니다.
-함께 묶인 라이브러리: CodeMirror(MIT), PDF.js(Apache-2.0), node-diff3(MIT), fflate(MIT), supabase-js(MIT).
+함께 묶인 라이브러리: CodeMirror(MIT), PDF.js(Apache-2.0), KaTeX(MIT, 글꼴은 SIL OFL 1.1), node-diff3(MIT), fflate(MIT), supabase-js(MIT).

@@ -135,6 +135,7 @@ export class Compiler {
     return {
       success: !!(result.success && result.pdf && result.pdf.length),
       pdf: result.pdf && result.pdf.length ? result.pdf : null,
+      synctex: result.synctex && result.synctex.length ? result.synctex : null,
       rawLog,
       issues: parseLog(result, main),
       ms: performance.now() - started,

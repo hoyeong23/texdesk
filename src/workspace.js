@@ -8,7 +8,9 @@ import { downloadObject, historyItem, inviteMember, projectHistory, projectInfo,
 import { getLanguage, setLanguage, t } from './i18n.js';
 import { createLive } from './live.js';
 import { PdfView } from './pdfview.js';
-import { applyTheme } from './theme.js';
+import { graphicFolders } from './preview.js';
+import { matchInput, parseSynctex, sourceAt } from './synctex.js';
+import { EDITOR_THEMES, applyTheme } from './theme.js';
 import { confirmDialog, modal, popupMenu, promptDialog, toast } from './ui.js';
 import {
   ICONS, clear, debounce, decodeUtf8, downloadBlob, el, extensionOf, formatBytes, icon, isImagePath,
@@ -33,6 +35,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   let issues = [];
   let rawLog = '';
   let lastPdf = null;
+  let lastSynctex = null; // { raw, parsed } for the PDF on screen
   let compiling = false;
   let compileAgain = false;
   let previewTab = 'pdf';
@@ -154,11 +157,27 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     onSave: () => saveAndCompile(),
     onCompile: () => compile(),
     getProjectData: () => projectData(),
+    getPreviewContext: () => {
+      // \newcommand definitions can live in any file of the project; later files win, the open one last.
+      const main = project.get(mainFile() || '');
+      const usable = (file) => file && !file.binary && /\.(tex|sty|ltx)$/i.test(file.path) && (file.text || '').length < 400000;
+      const sources = project.listFiles().filter((file) => usable(file) && file !== main && file.path !== currentPath);
+      if (usable(main) && main.path !== currentPath) sources.push(main);
+      const open = project.get(currentPath || '');
+      if (usable(open)) sources.push(open);
+      const folder = main && main.path.includes('/') ? main.path.slice(0, main.path.lastIndexOf('/') + 1) : '';
+      return {
+        sources: sources.map((file) => ({ path: file.path, text: file.text || '' })),
+        folders: main && !main.binary ? graphicFolders(main.text || '') : [],
+        getFile: (path) => (folder && project.get(folder + path)) || project.get(path),
+      };
+    },
   });
   editor.setWrap(pref('wrap', true));
 
   const pdf = new PdfView(pdfHost, {
     fit: pref('pdfFit', 'width'), percent: pref('pdfPercent', 100),
+    onPick: (place) => { jumpToSource(place); },
     onZoom: (percent, fit) => {
       zoomLabel.textContent = fit === 'width' ? t('fitWidth') : fit === 'height' ? t('fitHeight') : `${Math.round(percent)}%`;
       fitWidthButton.classList.toggle('active', fit === 'width');
@@ -534,6 +553,21 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       el('div', { class: 'progress' }, el('div', { class: 'progress-bar', style: { width: `${Math.max(4, stage.percent || 0)}%` } })));
   }
 
+  /** The reader double-clicked the PDF: open the source file at the line that produced that spot. */
+  async function jumpToSource({ page, x, y, word }) {
+    if (!lastSynctex) { toast(t('syncUnavailable'), { type: 'warning' }); return; }
+    try {
+      lastSynctex.parsed = lastSynctex.parsed || await parseSynctex(lastSynctex.raw);
+      const hit = sourceAt(lastSynctex.parsed, page, x, y);
+      const path = hit ? matchInput(hit.input, project.listFiles().filter((file) => !file.binary).map((file) => file.path)) : null;
+      if (!path) { toast(t('syncNoSource'), { type: 'warning' }); return; }
+      if (path !== currentPath) openFile(path);
+      editor.reveal(hit.line, word);
+    } catch (error) {
+      toast(t('syncNoSource'), { type: 'warning' });
+    }
+  }
+
   async function compile() {
     if (compiling) { compileAgain = true; return; }
     const main = mainFile();
@@ -550,6 +584,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       editor.showIssues(issues);
       if (result.pdf) {
         lastPdf = result.pdf;
+        lastSynctex = result.synctex ? { raw: result.synctex, parsed: null } : null;
         emptyPreview.hidden = true;
         await pdf.show(result.pdf);
       }
@@ -822,6 +857,8 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
         check(t('wordWrap'), pref('wrap', true), (value) => { writeSetting('texdesk.wrap', value); editor.setWrap(value); }),
         row(t('fontSize'), select([['12', '12'], ['13', '13'], ['14', '14'], ['15', '15'], ['16', '16'], ['18', '18']], String(pref('fontSize', 14)), (value) => { writeSetting('texdesk.fontSize', Number(value)); applyTheme(); })),
         row(t('theme'), select([['auto', t('themeAuto')], ['light', t('themeLight')], ['dark', t('themeDark')]], pref('theme', 'auto'), (value) => { writeSetting('texdesk.theme', value); applyTheme(); })),
+        row(t('editorTheme'), select(EDITOR_THEMES.map(([id, name]) => [id, name || t(id === 'paper' ? 'editorThemePaper' : 'editorThemeDefault')]), pref('editorTheme', 'default'), (value) => { writeSetting('texdesk.editorTheme', value); applyTheme(); })),
+        check(t('hoverPreview'), pref('hoverPreview', true), (value) => writeSetting('texdesk.hoverPreview', value), t('hoverPreviewNote')),
         row(t('language'), select([['ko', '한국어'], ['en', 'English']], getLanguage(), (value) => { setLanguage(value); location.reload(); })),
         user ? el('h3', { class: 'section-title' }, t('account')) : null,
         user ? el('div', { class: 'account-row' },
