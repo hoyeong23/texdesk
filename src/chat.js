@@ -3,23 +3,25 @@
 // There is no connection of its own. The pulse every open editor already sends (live.js) reports the id of the
 // newest message; when that is ahead of what this browser has, the missing messages are fetched.
 
-import { isMissingFunction, listChat, sendChat } from './backend.js';
+import { clearChat, isMissingFunction, listChat, sendChat } from './backend.js';
 import { t } from './i18n.js';
 import { colorOf, when } from './live.js';
+import { confirmDialog, toast } from './ui.js';
 import { ICONS, clear, el, icon, readSetting, writeSetting } from './util.js';
 
 /**
  * @param {{
- *   project: import('./project.js').Project, user: {id: string}, host: HTMLElement, badgeEl: HTMLElement,
+ *   project: import('./project.js').Project, user: {id: string}, host: HTMLElement, toolsEl: HTMLElement, badgeEl: HTMLElement,
  *   describeError: (error: unknown) => string,
- * }} options  host: the panel to fill; badgeEl: shows how many messages have not been read
+ * }} options  host: the panel to fill; toolsEl: the panel's row of header buttons; badgeEl: shows how many messages have not been read
  */
-export function createChat({ project, user, host, badgeEl, describeError }) {
+export function createChat({ project, user, host, toolsEl, badgeEl, describeError }) {
   const readKey = `texdesk.chatRead:${project.id}`;
   let messages = [];
   let lastId = 0;                       // newest message this browser has
   let readId = Number(readSetting(readKey, 0)) || 0;
   let latest = null;                    // newest message the server has, as far as the pulse told us
+  let clearedTo = 0;                    // messages up to this id were cleared by the owner
   let available = true;
   let visible = false;
   let loading = false;
@@ -39,6 +41,12 @@ export function createChat({ project, user, host, badgeEl, describeError }) {
   const sendButton = el('button', { class: 'btn btn-primary chat-send', type: 'button', title: t('chatSend'), 'aria-label': t('chatSend'), onclick: () => submit() }, icon(ICONS.send, 15));
   const compose = el('div', { class: 'chat-compose' }, error, el('div', { class: 'chat-row' }, input, sendButton));
   clear(host).append(listEl, compose);
+
+  // Emptying the chat takes it away from everybody, so only the owner gets the button.
+  const clearButton = project.role === 'owner'
+    ? el('button', { class: 'icon-btn', type: 'button', title: t('chatClear'), 'aria-label': t('chatClear'), onclick: () => clearAll() }, icon(ICONS.trash, 15))
+    : null;
+  if (clearButton) toolsEl.prepend(clearButton);
 
   const nearBottom = () => listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 60;
 
@@ -68,6 +76,7 @@ export function createChat({ project, user, host, badgeEl, describeError }) {
 
   function render(stick) {
     clear(listEl);
+    if (clearButton) { clearButton.hidden = !available; clearButton.disabled = !messages.length; }
     if (!available) { listEl.append(el('p', { class: 'hint chat-empty' }, t('chatMissing'))); compose.hidden = true; return; }
     compose.hidden = false;
     if (!messages.length) listEl.append(el('p', { class: 'hint chat-empty' }, t('chatEmpty')));
@@ -84,7 +93,7 @@ export function createChat({ project, user, host, badgeEl, describeError }) {
       if (items && items.length) {
         const stick = nearBottom();
         messages = messages.concat(items.filter((item) => item.id > lastId)).slice(-500);
-        lastId = messages[messages.length - 1].id;
+        if (messages.length) lastId = messages[messages.length - 1].id;
         if (visible) markRead();
         render(stick || items[items.length - 1].author_id === user.id);
       }
@@ -114,6 +123,32 @@ export function createChat({ project, user, host, badgeEl, describeError }) {
     }
   }
 
+  // Drops what the owner cleared. lastId moves along too, so nothing older is ever asked for again.
+  function applyCleared(upTo) {
+    if (!(upTo > clearedTo)) return;
+    clearedTo = upTo;
+    lastId = Math.max(lastId, upTo);
+    if (!messages.length) return;
+    messages = messages.filter((message) => message.id > upTo);
+    render(true);
+    renderBadge();
+  }
+
+  async function clearAll() {
+    if (!messages.length || clearButton.dataset.busy) return;
+    if (!await confirmDialog({ title: t('chatClear'), message: t('chatClearConfirm'), confirmLabel: t('chatClearConfirmLabel'), danger: true })) return;
+    if (stopped) return;
+    clearButton.dataset.busy = '1';
+    try {
+      applyCleared(Number(await clearChat(project.id)) || 0);
+      toast(t('chatCleared'));
+    } catch (failure) {
+      toast(isMissingFunction(failure) ? t('chatClearMissing') : describeError(failure), { type: 'error' });
+    } finally {
+      delete clearButton.dataset.busy;
+    }
+  }
+
   render(false);
   renderBadge();
 
@@ -127,6 +162,7 @@ export function createChat({ project, user, host, badgeEl, describeError }) {
         return;
       }
       if (!available) { available = true; render(true); }
+      applyCleared(Number(result.chat_cleared) || 0); // absent on a database whose live.sql is older than the button
       latest = Number(result.chat) || 0;
       if (latest > lastId) load();
     },

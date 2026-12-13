@@ -154,6 +154,7 @@ export const addComment = (id, { path, pos, quote, prefix, suffix, body, parent 
 });
 export const listChat = (id, after) => rpc('tex_chat', { p_project: id, p_after: after });
 export const sendChat = (id, body) => rpc('tex_send_chat', { p_project: id, p_body: body });
+export const clearChat = (id) => rpc('tex_clear_chat', { p_project: id });
 export const resolveComment = (commentId, resolved) => rpc('tex_resolve_comment', { p_id: commentId, p_resolved: resolved });
 export const deleteComment = (commentId) => rpc('tex_delete_comment', { p_id: commentId });
 export const anchorComment = (commentId, { pos, quote, prefix, suffix }) => rpc('tex_anchor_comment', {

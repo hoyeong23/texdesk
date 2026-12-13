@@ -174,6 +174,19 @@ check('only the messages after the given one are returned', r.data && r.data.len
 check('pulse reports the newest message', (await rpc(alice, 'tex_pulse', { p_project: project })).data.chat === r.data[0].id);
 check('non-member cannot read the chat', (await rpc(dave, 'tex_chat', { p_project: project, p_after: 0 })).error === 'tex_not_member');
 check('tables are closed to direct access (chat)', !!(await alice.from('tex_chat').select('*')).error);
+check('pulse says nothing was cleared yet', (await rpc(alice, 'tex_pulse', { p_project: project })).data.chat_cleared === 0);
+check('editor cannot clear the chat', (await rpc(bob, 'tex_clear_chat', { p_project: project })).error === 'tex_owner_only');
+check('viewer cannot clear the chat', (await rpc(carol, 'tex_clear_chat', { p_project: project })).error === 'tex_owner_only');
+check('non-member cannot clear the chat', (await rpc(dave, 'tex_clear_chat', { p_project: project })).error === 'tex_not_member');
+const newestChat = (await rpc(alice, 'tex_pulse', { p_project: project })).data.chat;
+r = await rpc(alice, 'tex_clear_chat', { p_project: project });
+check('owner clears the chat and learns up to where', r.data === newestChat, r.error || String(r.data));
+check('the chat is empty afterwards', (await rpc(bob, 'tex_chat', { p_project: project, p_after: 0 })).data.length === 0);
+r = await rpc(bob, 'tex_pulse', { p_project: project });
+check('pulse tells the others it was cleared', r.data.chat === 0 && r.data.chat_cleared === newestChat, JSON.stringify(r.data));
+check('clearing an empty chat keeps the mark', (await rpc(alice, 'tex_clear_chat', { p_project: project })).data === newestChat);
+r = await rpc(bob, 'tex_send_chat', { p_project: project, p_body: 'Again' });
+check('messages after a clear get higher ids', r.data > newestChat, r.error || String(r.data));
 await rpc(carol, 'tex_leave', { p_project: project });
 await rpc(carol, 'tex_pulse', { p_project: project, p_path: 'notes.tex' });
 

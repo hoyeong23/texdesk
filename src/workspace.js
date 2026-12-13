@@ -135,8 +135,9 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     el('div', { class: 'pane-head' }, el('span', { class: 'pane-title' }, t('comments')), el('div', { class: 'pane-tools' }, hideButton())),
     reviewHost);
   const chatHost = el('div', { class: 'chat' });
+  const chatTools = el('div', { class: 'pane-tools' }, hideButton());
   const chatPanel = el('div', { class: 'side-panel', hidden: true },
-    el('div', { class: 'pane-head' }, el('span', { class: 'pane-title' }, t('chat')), el('div', { class: 'pane-tools' }, hideButton())),
+    el('div', { class: 'pane-head' }, el('span', { class: 'pane-title' }, t('chat')), chatTools),
     chatHost);
   const sidePanels = { files: filesPanel, review: reviewPanel, chat: chatPanel };
   const sidebar = el('aside', { class: 'sidebar' }, filesPanel, reviewPanel, chatPanel);
@@ -263,7 +264,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       onPulse: (result) => { if (chat) chat.onPulse(result); },
     });
     live.mountReview(reviewHost);
-    chat = createChat({ project, user, host: chatHost, badgeEl: chatCount, describeError });
+    chat = createChat({ project, user, host: chatHost, toolsEl: chatTools, badgeEl: chatCount, describeError });
   }
 
   if (!sharedCompiler) sharedCompiler = new Compiler();

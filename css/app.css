@@ -131,6 +131,7 @@ button, input, select { font: inherit; color: inherit; }
   border: 0; border-radius: 6px; background: transparent; color: var(--fg-muted); cursor: pointer;
 }
 .icon-btn:hover { background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); }
+.icon-btn:disabled { opacity: 0.4; cursor: default; background: transparent; color: var(--fg-muted); }
 
 .input {
   height: 34px; width: 100%; padding: 0 10px;

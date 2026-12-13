@@ -28,6 +28,8 @@ create index if not exists tex_comments_project on public.tex_comments (project_
 
 -- Goes up whenever a comment is added, changed or removed, so browsers know when to reload the list.
 alter table public.tex_projects add column if not exists comment_rev bigint not null default 0;
+-- The chat was last emptied up to this message id. Browsers that still show older messages drop them when they see it.
+alter table public.tex_projects add column if not exists chat_cleared bigint not null default 0;
 
 -- Where each member's cursor is. Rows are overwritten every few seconds and are worthless after a
 -- restart, hence unlogged.
@@ -60,7 +62,7 @@ revoke all on public.tex_comments, public.tex_presence, public.tex_chat from ano
 -- ------------------------------------------------------------------ presence
 
 -- Called every few seconds by each open editor: records where the caller is and returns who else is
--- here, together with the comment counter and the id of the newest chat message.
+-- here, together with the comment counter, the id of the newest chat message and how far the chat was emptied.
 create or replace function public.tex_pulse(p_project uuid, p_path text default null, p_anchor integer default null, p_head integer default null) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -74,6 +76,7 @@ begin
   return jsonb_build_object(
     'comments', (select p.comment_rev from public.tex_projects p where p.id = p_project),
     'chat', (select coalesce(max(c.id), 0) from public.tex_chat c where c.project_id = p_project),
+    'chat_cleared', (select p.chat_cleared from public.tex_projects p where p.id = p_project),
     'peers', (
       select coalesce(jsonb_agg(jsonb_build_object('id', s.user_id, 'name', coalesce(nullif(f.name, ''), f.email),
                                                    'path', s.path, 'anchor', s.anchor, 'head', s.head) order by f.name), '[]'::jsonb)
@@ -223,6 +226,21 @@ begin
   return v_id;
 end $$;
 
+-- The owner empties the chat for everybody. Returns the id up to which messages are gone; a message that
+-- arrives while this runs has a higher id and stays.
+create or replace function public.tex_clear_chat(p_project uuid) returns bigint
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_upto bigint;
+begin
+  perform public.tex_require(p_project, 'owner');
+  select coalesce(max(c.id), 0) into v_upto from public.tex_chat c where c.project_id = p_project;
+  delete from public.tex_chat where project_id = p_project and id <= v_upto;
+  update public.tex_projects set chat_cleared = greatest(chat_cleared, v_upto) where id = p_project
+  returning chat_cleared into v_upto;
+  return v_upto;
+end $$;
+
 -- ------------------------------------------------------------------ how much room is used (administrator only)
 
 -- database_bytes is what Supabase counts against the database limit. Figures and other binary files
@@ -254,7 +272,7 @@ begin
   for v_fn in
     select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public'
-      and p.proname in ('tex_pulse', 'tex_leave', 'tex_comments', 'tex_add_comment', 'tex_resolve_comment', 'tex_delete_comment', 'tex_anchor_comment', 'tex_chat', 'tex_send_chat', 'tex_admin_usage')
+      and p.proname in ('tex_pulse', 'tex_leave', 'tex_comments', 'tex_add_comment', 'tex_resolve_comment', 'tex_delete_comment', 'tex_anchor_comment', 'tex_chat', 'tex_send_chat', 'tex_clear_chat', 'tex_admin_usage')
   loop
     execute format('revoke all on function %s from public, anon', v_fn);
     execute format('grant execute on function %s to authenticated', v_fn);
