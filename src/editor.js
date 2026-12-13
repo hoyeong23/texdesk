@@ -286,7 +286,7 @@ export class Editor {
    *          onSelection?: () => void, onCommentClick?: (id: string) => void, onAddComment?: () => void}} hooks
    */
   constructor(parent, hooks) {
-    this.hooks = { onSelection: () => {}, onCommentClick: () => {}, onAddComment: () => {}, onAskAi: () => {}, getPreviewContext: () => ({ sources: [], folders: [], getFile: () => null }), ...hooks };
+    this.hooks = { onSelection: () => {}, onCommentClick: () => {}, onAddComment: () => {}, onAskAi: () => {}, onGeometry: () => {}, getPreviewContext: () => ({ sources: [], folders: [], getFile: () => null }), ...hooks };
     this._flashTimer = null;
     this.states = new Map();
     this.path = null;
@@ -325,6 +325,7 @@ export class Editor {
           this.hooks.onChange(path, update.state.doc.toString(), { remote });
         }
         if ((update.selectionSet || update.docChanged || update.focusChanged) && this.path === path) this.hooks.onSelection();
+        if ((update.geometryChanged || update.heightChanged || update.viewportChanged) && this.path === path) this.hooks.onGeometry();
       }),
       EditorView.domEventHandlers({
         click: (event, view) => {
@@ -499,6 +500,13 @@ export class Editor {
   /** Screen rectangle of a position, or null while it is scrolled far out of view. */
   coords(position) {
     return this.view.coordsAtPos(Math.max(0, Math.min(position, this.view.state.doc.length)));
+  }
+
+  /** Screen y of the top of the line a position is on. Unlike coords() this also answers for text far out of view (estimated there). */
+  topOf(position) {
+    const target = Math.max(0, Math.min(position, this.view.state.doc.length));
+    const at = this.view.coordsAtPos(target);
+    return at ? at.top : this.view.documentTop + this.view.lineBlockAt(target).top;
   }
 
   lineOf(position) {

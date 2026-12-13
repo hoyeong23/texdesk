@@ -9,8 +9,8 @@ import {
   addComment, anchorComment, deleteComment, isMissingFunction, leaveProject, listComments, pulse, resolveComment,
 } from './backend.js';
 import { getLanguage, t } from './i18n.js';
-import { confirmDialog, modal, toast } from './ui.js';
-import { ICONS, clear, el, icon } from './util.js';
+import { confirmDialog, toast } from './ui.js';
+import { ICONS, clear, debounce, el, icon } from './util.js';
 
 const PULSE_MS = 2500;
 const QUOTE_MAX = 1000;
@@ -50,12 +50,12 @@ function anchorOf(text, from, to) {
   };
 }
 
-const excerpt = (text, length) => {
+export const excerpt = (text, length) => {
   const flat = String(text || '').replace(/\s+/g, ' ').trim();
   return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
 };
 
-function when(at) {
+export function when(at) {
   const date = new Date(at);
   const today = date.toDateString() === new Date().toDateString();
   return date.toLocaleString(getLanguage() === 'ko' ? 'ko-KR' : 'en-US',
@@ -67,10 +67,11 @@ function when(at) {
  *   project: import('./project.js').Project, user: {id: string}, editor: import('./editor.js').Editor,
  *   treeEl: HTMLElement, peersEl: HTMLElement, countEl: HTMLElement,
  *   textPath: () => string|null, anyPath: () => string|null, openFile: (path: string) => void,
- *   describeError: (error: unknown) => string,
- * }} options  textPath: the text file open in the editor; anyPath: whatever file is open, figures included
+ *   describeError: (error: unknown) => string, onPulse?: (result: object|null) => void,
+ * }} options  textPath: the text file open in the editor; anyPath: whatever file is open, figures included;
+ *             onPulse: every answer of the server's pulse (null once it turns out the database has no live.sql)
  */
-export function createLive({ project, user, editor, treeEl, peersEl, countEl, textPath, anyPath, openFile, describeError }) {
+export function createLive({ project, user, editor, treeEl, peersEl, countEl, textPath, anyPath, openFile, describeError, onPulse = () => {} }) {
   let comments = [];
   let commentsRev = null;
   let peers = [];
@@ -80,7 +81,12 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
   let timer = null;
   let activeId = null;
   let popover = null;
-  let listDialog = null;
+  let review = null;         // the review panel beside the editor, once mounted
+  let reviewVisible = false;
+  let reviewTab = 'file';    // 'file': cards next to their lines; 'all': every comment of the project
+  let showResolved = false;
+  let cardView = null;       // the thread that is open inside the review panel: { id, view, node }
+  let layoutFrame = 0;
   let mouseDown = false;
   let unsavedAnchors = false; // typed inside or next to a comment mark since the last save
 
@@ -95,6 +101,8 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
     available = false;
     addButton.hidden = true;
     setPeers([]);
+    onPulse(null);
+    renderReview();
   }
 
   // ------------------------------------------------------------ marks in the editor
@@ -102,7 +110,7 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
   /** Place the marks of the open file by searching for each comment's text. */
   function refreshMarks() {
     const path = textPath();
-    if (!path) return;
+    if (!path) { renderReview(); return; }
     const text = editor.text();
     // While an edit next to a mark is not stored yet, the mark itself knows better than the search.
     const kept = unsavedAnchors ? editor.commentRanges() : new Map();
@@ -113,12 +121,21 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
       if (range) items.push({ id: comment.id, from: range.from, to: range.to, active: comment.id === activeId });
     }
     editor.setComments(items);
+    renderReview();
   }
 
   /** Same marks, same places; only which one is highlighted changes. */
   function restyleMarks() {
-    if (!textPath()) return;
-    editor.setComments([...editor.commentRanges()].map(([id, range]) => ({ id, from: range.from, to: range.to, active: id === activeId })));
+    if (textPath()) editor.setComments([...editor.commentRanges()].map(([id, range]) => ({ id, from: range.from, to: range.to, active: id === activeId })));
+    renderReview();
+  }
+
+  /** No comment is singled out any more: neither in the editor nor in the review panel. */
+  function clearActive() {
+    if (!activeId && !cardView) return;
+    activeId = null;
+    cardView = null;
+    restyleMarks();
   }
 
   /** Store the new wording of comments whose text was edited in this editor. */
@@ -158,12 +175,12 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
       if (isMissingFunction(error)) setUnavailable();
       return;
     }
+    if (activeId && !popover && !byId(activeId)) { activeId = null; cardView = null; }
     refreshMarks();
     renderCount();
     if (popover && popover.id) {
       if (byId(popover.id)) popover.render(); else closePopover();
     }
-    if (listDialog) listDialog.render();
   }
 
   async function tick() {
@@ -177,6 +194,7 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
       return; // offline or signed out: the project's own polling reports that
     }
     if (stopped || !result) return;
+    onPulse(result);
     setPeers((result.peers || []).map((peer) => ({ ...peer, color: colorOf(peer.id) })));
     if (result.comments !== commentsRev) loadComments();
   }
@@ -270,7 +288,7 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
     mouseDown = false;
     setTimeout(placeAddButton, 0);
   };
-  const onScroll = () => placeAddButton();
+  const onScroll = () => { placeAddButton(); scheduleLayout(); };
   const onVisible = () => { if (!document.hidden) tick(); };
   const onStatus = () => { if (project.status === 'synced') flushAnchors(); };
   document.addEventListener('mousedown', onMouseDown, true);
@@ -286,13 +304,14 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
     if (!popover) return;
     popover.close();
     popover = null;
-    if (activeId) { activeId = null; restyleMarks(); }
+    clearActive();
   }
 
-  /** @param {{id: string|null, at: {left: number, top: number, bottom: number}|null, draft?: object}} options  id null: a new comment */
-  function openPopover({ id, at, draft = null, focus = true }) {
-    closePopover();
-    const node = el('div', { class: 'comment-pop', role: 'dialog', 'aria-label': t('comments') });
+  /**
+   * One comment with its replies and the box to answer it, or (id null) the form for a new comment on `draft`.
+   * The floating card and the review panel both show it. `close` puts the caller's container away.
+   */
+  function threadView({ id, draft = null, close, closable = false }) {
     const error = el('p', { class: 'field-error', role: 'alert' });
     const input = el('textarea', {
       class: 'input comment-input', rows: id ? '2' : '3', maxlength: '4000',
@@ -308,7 +327,7 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
       send.disabled = true;
       try {
         await action();
-        if (closeAfter) closePopover();
+        if (closeAfter) close();
         await loadComments();
       } catch (failure) {
         error.textContent = describeError(failure);
@@ -352,7 +371,7 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
       clear(tools);
       if (!id) {
         head.append(el('blockquote', { class: 'comment-quote' }, excerpt(draft.quote, 160)));
-        tools.append(el('button', { class: 'btn btn-small', type: 'button', onclick: () => { closePopover(); editor.focus(); } }, t('cancel')), send);
+        tools.append(el('button', { class: 'btn btn-small', type: 'button', onclick: () => { close(); editor.focus(); } }, t('cancel')), send);
         return;
       }
       const comment = byId(id);
@@ -365,6 +384,7 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
         ...[comment, ...repliesOf(id)].map(entryView),
         comment.resolved_at ? el('p', { class: 'hint' }, t('resolvedBy', { name: comment.resolved_by || '' })) : null,
       ].filter(Boolean));
+      if (closable) tools.append(el('button', { class: 'btn btn-small', type: 'button', onclick: () => close() }, t('close')));
       if (canResolve(comment)) {
         tools.append(el('button', {
           class: 'btn btn-small', type: 'button',
@@ -373,6 +393,17 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
       }
       tools.append(send);
     }
+
+    return { parts: [head, input, error, tools], input, render };
+  }
+
+  /** @param {{id: string|null, at: {left: number, top: number, bottom: number}|null, draft?: object}} options  id null: a new comment */
+  function openPopover({ id, at, draft = null, focus = true }) {
+    closePopover();
+    clearActive();
+    const node = el('div', { class: 'comment-pop', role: 'dialog', 'aria-label': t('comments') });
+    const view = threadView({ id, draft, close: closePopover });
+    const input = view.input;
 
     function place() {
       const width = node.offsetWidth;
@@ -398,11 +429,11 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
       closePopover();
       editor.focus();
     };
-    node.append(head, input, error, tools);
+    node.append(...view.parts);
     document.body.append(node);
     popover = {
       id, node,
-      render: () => { render(); place(); },
+      render: () => { view.render(); place(); },
       close: () => {
         document.removeEventListener('mousedown', onDown, true);
         document.removeEventListener('keydown', onKey, true);
@@ -435,7 +466,14 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
     const comment = byId(id);
     if (!comment) return;
     if (jump && project.get(comment.path) && anyPath() !== comment.path) openFile(comment.path);
+    // With the review panel open the thread unfolds there, next to its line, instead of in a card over the text.
+    if (review && reviewVisible && !comment.resolved_at && textPath() === comment.path && editor.commentRanges().has(id)) {
+      reviewTab = 'file';
+      activateCard(id, { scroll: jump, focus: jump });
+      return;
+    }
     closePopover();
+    clearActive();
     activeId = id;
     if (textPath() === comment.path) {
       restyleMarks();
@@ -458,51 +496,173 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
     restyleMarks();
   }
 
-  // ------------------------------------------------------------ the list of all comments
+  // ------------------------------------------------------------ the review panel beside the editor
+  //
+  // "This file" shows one card per open comment at the height of the line it belongs to, so the cards travel
+  // with the text as the editor scrolls. "All" lists every comment of the project, resolved ones on request.
 
-  function openList() {
-    if (!available) { toast(t('liveMissing'), { type: 'warning', timeout: 9000 }); return; }
-    let showResolved = false;
-    const listEl = el('div', { class: 'comment-list' });
-    const toggle = el('label', { class: 'comment-toggle' },
-      el('input', { type: 'checkbox', onchange: (event) => { showResolved = event.currentTarget.checked; render(); } }),
+  function mountReview(host) {
+    const tab = (key, label) => el('button', { class: 'tab', type: 'button', role: 'tab', onclick: () => { reviewTab = key; renderReview(); } }, label);
+    const fileTab = tab('file', t('reviewFile'));
+    const allTab = tab('all', t('reviewAll'));
+    const cardsEl = el('div', { class: 'review-cards' });
+    const emptyEl = el('p', { class: 'review-empty' });
+    const lostEl = el('button', { class: 'review-lost', type: 'button', hidden: true, onclick: () => { reviewTab = 'all'; renderReview(); } });
+    const fileEl = el('div', { class: 'review-file' }, cardsEl, emptyEl, lostEl);
+    const listEl = el('div', { class: 'comment-list review-all', hidden: true });
+    const toggle = el('label', { class: 'comment-toggle', hidden: true },
+      el('input', { type: 'checkbox', onchange: (event) => { showResolved = event.currentTarget.checked; renderReview(); } }),
       t('showResolved'));
-    let dialog = null;
+    clear(host).append(fileEl, toggle, listEl, el('div', { class: 'tabs review-tabs', role: 'tablist' }, fileTab, allTab));
+    // The cards cannot be scrolled on their own: the wheel moves the text, and the cards follow it.
+    fileEl.addEventListener('wheel', (event) => {
+      if (event.ctrlKey) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? editor.scroller.clientHeight : 1;
+      editor.scroller.scrollTop += event.deltaY * unit;
+    }, { passive: false });
+    const observer = new ResizeObserver(() => { measureCards(); scheduleLayout(); });
+    observer.observe(fileEl);
+    review = { fileTab, allTab, fileEl, cardsEl, emptyEl, lostEl, listEl, toggle, observer, cards: [] };
+    renderReview();
+  }
 
-    function render() {
-      const items = threads().filter((comment) => showResolved || !comment.resolved_at);
-      clear(listEl);
-      if (!items.length) { listEl.append(el('p', { class: 'hint' }, t('commentsEmpty'))); return; }
-      for (const path of [...new Set(items.map((comment) => comment.path))].sort()) {
-        const file = project.get(path);
-        const text = file && !file.binary ? file.text : null;
-        const rows = items.filter((comment) => comment.path === path)
-          .map((comment) => ({ comment, range: text == null ? null : locate(text, comment) }))
-          .sort((a, b) => (a.range ? a.range.from : Infinity) - (b.range ? b.range.from : Infinity));
-        listEl.append(el('h3', { class: 'section-title' }, path));
-        for (const { comment, range } of rows) {
-          const replies = repliesOf(comment.id).length;
-          listEl.append(el('button', {
-            class: 'comment-row', type: 'button',
-            onclick: () => { dialog.close(); openThread(comment.id, { jump: true }); },
-          },
-          el('span', { class: 'comment-row-quote' }, excerpt(comment.quote, 100)),
-          el('span', { class: 'comment-row-body' }, excerpt(comment.body, 180)),
-          el('span', { class: 'comment-row-meta' },
-            `${comment.author || '?'} · ${when(comment.at)}${replies ? ` · ${t('commentReplies', { count: replies })}` : ''}`,
-            comment.resolved_at ? el('span', { class: 'chip' }, t('commentResolved')) : null,
-            !comment.resolved_at && !range ? el('span', { class: 'chip chip-warn' }, t('commentDetached')) : null)));
+  function renderReview() {
+    if (!review || !reviewVisible || stopped) return;
+    const onFile = reviewTab === 'file';
+    review.fileTab.classList.toggle('active', onFile);
+    review.allTab.classList.toggle('active', !onFile);
+    review.fileTab.setAttribute('aria-selected', String(onFile));
+    review.allTab.setAttribute('aria-selected', String(!onFile));
+    review.fileEl.hidden = !onFile;
+    review.listEl.hidden = onFile;
+    review.toggle.hidden = onFile || !available;
+    if (!available) {
+      review.fileEl.hidden = false;
+      review.listEl.hidden = true;
+      clear(review.cardsEl);
+      review.cards = [];
+      review.lostEl.hidden = true;
+      review.emptyEl.hidden = false;
+      review.emptyEl.textContent = t('liveMissing');
+      return;
+    }
+    if (onFile) renderCards(); else renderOverview();
+  }
+
+  function renderCards() {
+    const path = textPath();
+    const ranges = path ? editor.commentRanges() : new Map();
+    const open = threads().filter((comment) => !comment.resolved_at && comment.path === anyPath());
+    const placed = open.filter((comment) => ranges.has(comment.id)).sort((a, b) => ranges.get(a.id).from - ranges.get(b.id).from);
+    if (cardView && !placed.some((comment) => comment.id === cardView.id)) cardView = null;
+    // The open thread keeps its node, so a reply being typed survives the list being redrawn around it.
+    const keep = cardView ? cardView.node : null;
+    for (const child of [...review.cardsEl.children]) if (child !== keep) child.remove();
+    let passed = !keep;
+    review.cards = placed.map((comment) => {
+      let node;
+      if (comment.id === activeId) {
+        if (!cardView) {
+          const view = threadView({ id: comment.id, close: clearActive, closable: true });
+          cardView = { id: comment.id, view, node: el('div', { class: 'review-card active' }, view.parts) };
         }
+        cardView.view.render();
+        node = cardView.node;
+        if (node !== keep) review.cardsEl.append(node);
+        passed = true;
+      } else {
+        const replies = repliesOf(comment.id).length;
+        node = el('button', { class: 'review-card', type: 'button', onclick: () => activateCard(comment.id, { scroll: true, focus: true }) },
+          el('span', { class: 'comment-meta' },
+            el('span', { class: 'comment-dot', style: { backgroundColor: colorOf(comment.author_id || comment.author) } }),
+            el('span', { class: 'comment-author' }, comment.author || '?'),
+            el('span', { class: 'comment-time' }, when(comment.at))),
+          el('span', { class: 'review-card-body' }, excerpt(comment.body, 160)),
+          replies ? el('span', { class: 'review-card-more' }, t('commentReplies', { count: replies })) : null);
+        if (passed) review.cardsEl.append(node); else review.cardsEl.insertBefore(node, keep);
+      }
+      return { id: comment.id, node, height: 0 };
+    });
+    const lost = open.length - placed.length;
+    review.lostEl.hidden = !lost;
+    review.lostEl.textContent = lost ? t('reviewLost', { count: lost }) : '';
+    review.emptyEl.hidden = placed.length > 0;
+    review.emptyEl.textContent = t('reviewEmpty');
+    measureCards();
+    layoutCards();
+  }
+
+  function measureCards() {
+    if (!review || review.fileEl.hidden) return;
+    for (const card of review.cards) card.height = card.node.offsetHeight;
+  }
+
+  function scheduleLayout() {
+    if (!review || !reviewVisible || reviewTab !== 'file' || layoutFrame) return;
+    layoutFrame = requestAnimationFrame(() => { layoutFrame = 0; layoutCards(); });
+  }
+
+  /**
+   * Put every card at the height of its line. Where cards would overlap, the open one stays exactly on its
+   * line and its neighbours give way; with none open, the first keeps its line and the rest move down.
+   */
+  function layoutCards() {
+    if (!review || !reviewVisible || reviewTab !== 'file' || stopped || !textPath()) return;
+    const ranges = editor.commentRanges();
+    const base = review.fileEl.getBoundingClientRect().top;
+    const gap = 8;
+    const cards = review.cards.filter((card) => ranges.has(card.id));
+    for (const card of cards) card.want = editor.topOf(ranges.get(card.id).from) - base;
+    const anchor = Math.max(0, cards.findIndex((card) => card.id === activeId));
+    for (let i = anchor; i < cards.length; i++) {
+      cards[i].top = i === anchor ? cards[i].want : Math.max(cards[i].want, cards[i - 1].top + cards[i - 1].height + gap);
+    }
+    for (let i = anchor - 1; i >= 0; i--) cards[i].top = Math.min(cards[i].want, cards[i + 1].top - gap - cards[i].height);
+    for (const card of review.cards) {
+      card.node.style.visibility = ranges.has(card.id) ? '' : 'hidden'; // its text was just deleted; the next redraw drops it
+      if (ranges.has(card.id)) card.node.style.transform = `translateY(${Math.round(card.top)}px)`;
+    }
+  }
+
+  /** Unfold a comment inside the review panel. `scroll` brings its text into view, `focus` puts the keyboard in the reply box. */
+  function activateCard(id, { scroll = false, focus = false } = {}) {
+    closePopover();
+    if (activeId !== id) cardView = null;
+    activeId = id;
+    restyleMarks();
+    const range = editor.commentRanges().get(id);
+    if (scroll && range) editor.scrollTo(range.from);
+    scheduleLayout();
+    if (focus && cardView) cardView.view.input.focus({ preventScroll: true });
+  }
+
+  function renderOverview() {
+    const listEl = review.listEl;
+    const items = threads().filter((comment) => showResolved || !comment.resolved_at);
+    clear(listEl);
+    if (!items.length) { listEl.append(el('p', { class: 'hint' }, t('commentsEmpty'))); return; }
+    for (const path of [...new Set(items.map((comment) => comment.path))].sort()) {
+      const file = project.get(path);
+      const text = file && !file.binary ? file.text : null;
+      const rows = items.filter((comment) => comment.path === path)
+        .map((comment) => ({ comment, range: text == null ? null : locate(text, comment) }))
+        .sort((a, b) => (a.range ? a.range.from : Infinity) - (b.range ? b.range.from : Infinity));
+      listEl.append(el('h3', { class: 'section-title' }, path));
+      for (const { comment, range } of rows) {
+        const replies = repliesOf(comment.id).length;
+        listEl.append(el('button', {
+          class: 'comment-row', type: 'button',
+          onclick: () => openThread(comment.id, { jump: true }),
+        },
+        el('span', { class: 'comment-row-quote' }, excerpt(comment.quote, 100)),
+        el('span', { class: 'comment-row-body' }, excerpt(comment.body, 180)),
+        el('span', { class: 'comment-row-meta' },
+          `${comment.author || '?'} · ${when(comment.at)}${replies ? ` · ${t('commentReplies', { count: replies })}` : ''}`,
+          comment.resolved_at ? el('span', { class: 'chip' }, t('commentResolved')) : null,
+          !comment.resolved_at && !range ? el('span', { class: 'chip chip-warn' }, t('commentDetached')) : null)));
       }
     }
-
-    dialog = modal({
-      title: t('comments'), wide: true, body: [toggle, listEl],
-      actions: [{ label: t('close'), primary: true }],
-      onClose: () => { listDialog = null; },
-    });
-    listDialog = { render };
-    render();
   }
 
   // ------------------------------------------------------------ start
@@ -510,8 +670,17 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
   tick();
   schedule();
 
+  const redrawSoon = debounce(() => renderReview(), 300);
+
   return {
-    openList,
+    mountReview,
+    /** The review panel was brought into view or put away. */
+    setReviewVisible(visible) {
+      reviewVisible = visible;
+      if (visible) renderReview();
+    },
+    /** Lines moved (typing, wrapping, a resized pane): the cards have to follow. */
+    onGeometry: () => scheduleLayout(),
     openThread,
     startNew,
     decorateTree,
@@ -523,6 +692,7 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
         unsavedAnchors = true;
         // Typing in the editor while a card is merely showing: get it out of the way.
         if (popover && !popover.node.contains(document.activeElement)) closePopover();
+        redrawSoon(); // a mark that was typed away takes its card with it
       } else if (!unsavedAnchors) {
         refreshMarks();
       }
@@ -530,6 +700,8 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
     /** The editor now shows another file (or the same one again): its marks and cursors have to be put back. */
     onFileOpened() {
       closePopover();
+      activeId = null;
+      cardView = null;
       unsavedAnchors = false;
       refreshMarks();
       pushPeers();
@@ -538,6 +710,9 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
     destroy() {
       stopped = true;
       clearTimeout(timer);
+      redrawSoon.cancel();
+      cancelAnimationFrame(layoutFrame);
+      if (review) review.observer.disconnect();
       closePopover();
       addButton.remove();
       document.removeEventListener('mousedown', onMouseDown, true);

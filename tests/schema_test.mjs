@@ -158,6 +158,25 @@ await rpc(carol, 'tex_leave', { p_project: project });
 check('after leaving the editor nobody is shown', (await rpc(alice, 'tex_pulse', { p_project: project })).data.peers.length === 0);
 await rpc(carol, 'tex_pulse', { p_project: project, p_path: 'notes.tex' });
 
+// --- chat (supabase/live.sql)
+check('pulse reports no chat yet', (await rpc(alice, 'tex_pulse', { p_project: project })).data.chat === 0);
+r = await rpc(bob, 'tex_send_chat', { p_project: project, p_body: '  Hello  ' });
+check('editor writes to the chat', typeof r.data === 'number', r.error);
+const firstChat = r.data;
+check('viewer writes to the chat', typeof (await rpc(carol, 'tex_send_chat', { p_project: project, p_body: 'Hi Bob' })).data === 'number');
+check('non-member cannot write to the chat', (await rpc(dave, 'tex_send_chat', { p_project: project, p_body: 'x' })).error === 'tex_not_member');
+check('empty message is refused', (await rpc(bob, 'tex_send_chat', { p_project: project, p_body: '   ' })).error === 'tex_bad_chat');
+check('too long a message is refused', (await rpc(bob, 'tex_send_chat', { p_project: project, p_body: 'x'.repeat(2001) })).error === 'tex_bad_chat');
+r = await rpc(alice, 'tex_chat', { p_project: project, p_after: 0 });
+check('chat is listed oldest first with authors', r.data && r.data.length === 2 && r.data[0].author === 'Bob' && r.data[0].body === 'Hello' && r.data[1].author === 'Carol' && r.data[0].id < r.data[1].id, r.error || JSON.stringify(r.data));
+r = await rpc(alice, 'tex_chat', { p_project: project, p_after: firstChat });
+check('only the messages after the given one are returned', r.data && r.data.length === 1 && r.data[0].body === 'Hi Bob', r.error || JSON.stringify(r.data));
+check('pulse reports the newest message', (await rpc(alice, 'tex_pulse', { p_project: project })).data.chat === r.data[0].id);
+check('non-member cannot read the chat', (await rpc(dave, 'tex_chat', { p_project: project, p_after: 0 })).error === 'tex_not_member');
+check('tables are closed to direct access (chat)', !!(await alice.from('tex_chat').select('*')).error);
+await rpc(carol, 'tex_leave', { p_project: project });
+await rpc(carol, 'tex_pulse', { p_project: project, p_path: 'notes.tex' });
+
 // --- usage figures for the administrator (supabase/live.sql)
 r = await rpc(alice, 'tex_admin_usage');
 check('administrator sees usage', r.data && r.data.database_bytes > 0 && r.data.storage_bytes === 9 && r.data.text_bytes === 2 && r.data.history_bytes > 0 && r.data.projects === 1 && r.data.members === 4, r.error || JSON.stringify(r.data));
@@ -168,7 +187,7 @@ check('editor cannot remove others', (await rpc(bob, 'tex_remove_member', { p_pr
 check('owner cannot leave', (await rpc(alice, 'tex_remove_member', { p_project: project, p_user: (await rpc(alice, 'tex_me')).data.id })).error === 'tex_is_owner');
 check('member leaves', !(await rpc(carol, 'tex_remove_member', { p_project: project, p_user: (await rpc(carol, 'tex_me')).data.id })).error);
 check('after leaving there is no access', (await rpc(carol, 'tex_snapshot', { p_project: project })).error === 'tex_not_member');
-check('after leaving there are no comments or presence either', (await rpc(carol, 'tex_comments', { p_project: project })).error === 'tex_not_member' && (await rpc(carol, 'tex_pulse', { p_project: project })).error === 'tex_not_member');
+check('after leaving there are no comments, presence or chat either', (await rpc(carol, 'tex_comments', { p_project: project })).error === 'tex_not_member' && (await rpc(carol, 'tex_pulse', { p_project: project })).error === 'tex_not_member' && (await rpc(carol, 'tex_chat', { p_project: project })).error === 'tex_not_member');
 check('owner removes a member', !(await rpc(alice, 'tex_remove_member', { p_project: project, p_user: (await rpc(bob, 'tex_me')).data.id })).error);
 check('removed member cannot save', (await rpc(bob, 'tex_commit', { p_project: project, p_base: 3, p_changes: [{ path: 'x.tex', sha: sha(11), size: 1, content: 'x' }] })).error === 'tex_not_member');
 check('removed member cannot download', !!(await bucket(bob).download(`${project}/${sha(2)}`)).error);

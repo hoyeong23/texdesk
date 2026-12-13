@@ -24,6 +24,7 @@ const ERROR_KEYS = {
   tex_signup_code_invalid: 'errSignupCode',
   tex_bad_comment: 'errBadComment',
   tex_comment_gone: 'errCommentGone',
+  tex_bad_chat: 'errBadChat',
   tex_not_yours: 'errOwnerOnly',
   tex_too_many_comments: 'errTooManyComments',
   PGRST202: 'liveMissing',

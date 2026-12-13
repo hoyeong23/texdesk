@@ -1,4 +1,4 @@
--- TeXDesk: comments on selected text, who is in a project right now, and the administrator's usage figures.
+-- TeXDesk: comments on selected text, who is in a project right now, the project chat, and the administrator's usage figures.
 -- Run this after schema.sql (Supabase > SQL Editor > paste > Run). It is safe to run again.
 --
 -- Same security model as schema.sql: row level security with no policies, so the tables are only
@@ -41,14 +41,26 @@ create unlogged table if not exists public.tex_presence (
   primary key (project_id, user_id)
 );
 
+-- The members' chat. Ids only ever go up, so "anything after the last one I have" is all a browser needs to ask.
+create table if not exists public.tex_chat (
+  id          bigint generated always as identity primary key,
+  project_id  uuid not null references public.tex_projects (id) on delete cascade,
+  author_id   uuid references public.tex_profiles (id) on delete set null,
+  author_name text not null default '',
+  body        text not null check (char_length(body) between 1 and 2000),
+  created_at  timestamptz not null default now()
+);
+create index if not exists tex_chat_project on public.tex_chat (project_id, id);
+
 alter table public.tex_comments enable row level security;
 alter table public.tex_presence enable row level security;
-revoke all on public.tex_comments, public.tex_presence from anon, authenticated;
+alter table public.tex_chat enable row level security;
+revoke all on public.tex_comments, public.tex_presence, public.tex_chat from anon, authenticated;
 
 -- ------------------------------------------------------------------ presence
 
 -- Called every few seconds by each open editor: records where the caller is and returns who else is
--- here, together with the comment counter.
+-- here, together with the comment counter and the id of the newest chat message.
 create or replace function public.tex_pulse(p_project uuid, p_path text default null, p_anchor integer default null, p_head integer default null) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -61,6 +73,7 @@ begin
     set path = excluded.path, anchor = excluded.anchor, head = excluded.head, seen_at = excluded.seen_at;
   return jsonb_build_object(
     'comments', (select p.comment_rev from public.tex_projects p where p.id = p_project),
+    'chat', (select coalesce(max(c.id), 0) from public.tex_chat c where c.project_id = p_project),
     'peers', (
       select coalesce(jsonb_agg(jsonb_build_object('id', s.user_id, 'name', coalesce(nullif(f.name, ''), f.email),
                                                    'path', s.path, 'anchor', s.anchor, 'head', s.head) order by f.name), '[]'::jsonb)
@@ -173,6 +186,43 @@ begin
   update public.tex_projects set comment_rev = comment_rev + 1 where id = v_item.project_id;
 end $$;
 
+-- ------------------------------------------------------------------ chat
+
+-- The messages after p_after, oldest first; at most the newest 200 of them.
+create or replace function public.tex_chat(p_project uuid, p_after bigint default 0) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform public.tex_require(p_project, 'viewer');
+  return (
+    select coalesce(jsonb_agg(x.item order by x.id), '[]'::jsonb)
+    from (
+      select c.id, jsonb_build_object(
+          'id', c.id, 'author_id', c.author_id, 'author', coalesce(nullif(f.name, ''), nullif(c.author_name, ''), f.email, ''),
+          'body', c.body, 'at', c.created_at) as item
+      from public.tex_chat c left join public.tex_profiles f on f.id = c.author_id
+      where c.project_id = p_project and c.id > coalesce(p_after, 0)
+      order by c.id desc limit 200) x);
+end $$;
+
+-- Any member, read-only ones included, may write. Only the newest 2000 messages of a project are kept.
+create or replace function public.tex_send_chat(p_project uuid, p_body text) returns bigint
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_me uuid := auth.uid();
+  v_body text := btrim(coalesce(p_body, ''));
+  v_id bigint;
+begin
+  perform public.tex_require(p_project, 'viewer');
+  if v_body = '' or char_length(v_body) > 2000 then raise exception 'tex_bad_chat'; end if;
+  insert into public.tex_chat (project_id, author_id, author_name, body)
+  values (p_project, v_me, (select name from public.tex_profiles where id = v_me), v_body)
+  returning id into v_id;
+  delete from public.tex_chat
+   where project_id = p_project
+     and id <= (select c.id from public.tex_chat c where c.project_id = p_project order by c.id desc offset 2000 limit 1);
+  return v_id;
+end $$;
+
 -- ------------------------------------------------------------------ how much room is used (administrator only)
 
 -- database_bytes is what Supabase counts against the database limit. Figures and other binary files
@@ -204,7 +254,7 @@ begin
   for v_fn in
     select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public'
-      and p.proname in ('tex_pulse', 'tex_leave', 'tex_comments', 'tex_add_comment', 'tex_resolve_comment', 'tex_delete_comment', 'tex_anchor_comment', 'tex_admin_usage')
+      and p.proname in ('tex_pulse', 'tex_leave', 'tex_comments', 'tex_add_comment', 'tex_resolve_comment', 'tex_delete_comment', 'tex_anchor_comment', 'tex_chat', 'tex_send_chat', 'tex_admin_usage')
   loop
     execute format('revoke all on function %s from public, anon', v_fn);
     execute format('grant execute on function %s to authenticated', v_fn);

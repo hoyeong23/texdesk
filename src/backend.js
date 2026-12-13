@@ -152,6 +152,8 @@ export const listComments = (id) => rpc('tex_comments', { p_project: id });
 export const addComment = (id, { path, pos, quote, prefix, suffix, body, parent = null }) => rpc('tex_add_comment', {
   p_project: id, p_path: path, p_pos: pos, p_quote: quote, p_prefix: prefix, p_suffix: suffix, p_body: body, p_parent: parent,
 });
+export const listChat = (id, after) => rpc('tex_chat', { p_project: id, p_after: after });
+export const sendChat = (id, body) => rpc('tex_send_chat', { p_project: id, p_body: body });
 export const resolveComment = (commentId, resolved) => rpc('tex_resolve_comment', { p_id: commentId, p_resolved: resolved });
 export const deleteComment = (commentId) => rpc('tex_delete_comment', { p_id: commentId });
 export const anchorComment = (commentId, { pos, quote, prefix, suffix }) => rpc('tex_anchor_comment', {

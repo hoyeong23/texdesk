@@ -5,6 +5,7 @@ import { Compiler, ENGINES, REMOTE_ENDPOINT } from './compiler.js';
 import { Editor } from './editor.js';
 import { openAccount } from './account.js';
 import { createAiPanel } from './aipanel.js';
+import { createChat } from './chat.js';
 import { downloadObject, historyItem, inviteMember, projectHistory, projectInfo, removeMember } from './backend.js';
 import { getLanguage, setLanguage, t } from './i18n.js';
 import { createLive } from './live.js';
@@ -45,7 +46,12 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   const collapsed = new Set(projectPrefs.collapsed || []);
   const readOnly = !project.local && !project.canWrite;
   let live = null; // comments and co-authors' cursors; not in the browser-only demo
+  let chat = null; // the members' chat; needs the same server as the comments
   let ai = null;   // the AI tab, built the first time it is opened
+  let layoutMode = ['split', 'editor', 'pdf'].includes(pref('layout', 'split')) ? pref('layout', 'split') : 'split';
+  let focusMode = false;
+  let sideView = 'files'; // which panel the side bar shows: 'files', 'review' or 'chat'
+  let outlineItems = [];
 
   project.autosave = () => pref('autosave', true);
 
@@ -81,7 +87,8 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   const compileMenuButton = el('button', { class: 'btn btn-primary compile-more', type: 'button', 'aria-label': t('compileOptions'), onclick: () => openCompileMenu() }, icon('M6 9l6 6 6-6', 14));
 
   const peersEl = el('div', { class: 'peers', hidden: true, role: 'group', 'aria-label': t('peersHere') });
-  const commentCount = el('span', { class: 'btn-count', hidden: true });
+  const commentCount = el('span', { class: 'btn-count rail-count', hidden: true });
+  const chatCount = el('span', { class: 'btn-count rail-count', hidden: true });
 
   const topbar = el('header', { class: 'topbar' },
     el('div', { class: 'topbar-left' },
@@ -96,24 +103,53 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       el('div', { class: 'btn-group' }, compileButton, compileMenuButton),
       el('button', { class: 'btn', type: 'button', title: `${t('aiOpen')} (Ctrl+Alt+A)`, onclick: () => openAi() }, icon(ICONS.spark, 15), el('span', { class: 'btn-text' }, t('aiTab'))),
       project.local ? null : el('button', { class: 'btn', type: 'button', onclick: () => openShare() }, icon(ICONS.users, 15), el('span', { class: 'btn-text' }, t('share'))),
-      project.local ? null : el('button', { class: 'btn', type: 'button', title: `${t('comments')} (Ctrl+Alt+M: ${t('addComment')})`, onclick: () => { if (live) live.openList(); } }, icon(ICONS.comment, 15), el('span', { class: 'btn-text' }, t('comments')), commentCount),
       project.local ? null : el('button', { class: 'btn', type: 'button', onclick: () => openHistory() }, icon(ICONS.history, 15), el('span', { class: 'btn-text' }, t('history'))),
       el('button', { class: 'btn', type: 'button', onclick: (event) => openDownloadMenu(event.currentTarget) }, icon(ICONS.download, 15), el('span', { class: 'btn-text' }, t('download'))),
+      el('button', { class: 'btn', type: 'button', title: t('layout'), onclick: (event) => openLayoutMenu(event.currentTarget) }, icon(ICONS.layout, 15), el('span', { class: 'btn-text' }, t('layout'))),
       el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('settings'), title: t('settings'), onclick: () => openSettings() }, icon(ICONS.settings, 17))));
 
   const treeEl = el('div', { class: 'tree', role: 'tree' });
   const fileInput = el('input', { type: 'file', multiple: true, hidden: true });
   let uploadTarget = '';
-  const hideFilesButton = el('button', { class: 'icon-btn', type: 'button', title: t('filesHide'), 'aria-label': t('filesHide'), onclick: () => setSidebarHidden(true, true) }, icon(ICONS.sidebar));
-  const showFilesButton = el('button', { class: 'icon-btn show-files', type: 'button', hidden: true, title: t('filesShow'), 'aria-label': t('filesShow'), onclick: () => setSidebarHidden(false, true) }, icon(ICONS.sidebar));
-  const sidebar = el('aside', { class: 'sidebar' },
+  // The side bar shows one of three panels; the rail on the far left picks which, and pressing the lit one puts the bar away.
+  const hideButton = () => el('button', { class: 'icon-btn side-hide', type: 'button', title: t('panelHide'), 'aria-label': t('panelHide'), onclick: () => setSidebarHidden(true, true) }, icon(ICONS.sidebar));
+  const showFilesButton = el('button', { class: 'icon-btn show-files', type: 'button', hidden: true, title: t('panelShow'), 'aria-label': t('panelShow'), onclick: () => setSidebarHidden(false, true) }, icon(ICONS.sidebar));
+
+  const outlineList = el('div', { class: 'outline-list' });
+  const outlineChevron = el('span', { class: 'tree-chevron' }, icon(ICONS.chevron, 13));
+  const outlineToggle = el('button', { class: 'outline-head', type: 'button', onclick: () => setOutlineOpen(outlineEl.classList.contains('closed'), true) },
+    outlineChevron, el('span', { class: 'pane-title' }, t('outline')));
+  const outlineEl = el('div', { class: 'outline' }, outlineToggle, outlineList);
+  const outlineGutter = el('div', { class: 'hgutter', role: 'separator', 'aria-orientation': 'horizontal' });
+
+  const filesPanel = el('div', { class: 'side-panel' },
     el('div', { class: 'pane-head' },
       el('span', { class: 'pane-title' }, t('files')),
       el('div', { class: 'pane-tools' },
         readOnly ? null : el('button', { class: 'icon-btn', type: 'button', title: t('newFile'), 'aria-label': t('newFile'), onclick: () => newFile('') }, icon(ICONS.filePlus)),
         readOnly ? null : el('button', { class: 'icon-btn', type: 'button', title: t('upload'), 'aria-label': t('upload'), onclick: () => { uploadTarget = ''; fileInput.click(); } }, icon(ICONS.upload)),
-        hideFilesButton)),
-    treeEl, fileInput);
+        hideButton())),
+    treeEl, fileInput, outlineGutter, outlineEl);
+  const reviewHost = el('div', { class: 'review' });
+  const reviewPanel = el('div', { class: 'side-panel', hidden: true },
+    el('div', { class: 'pane-head' }, el('span', { class: 'pane-title' }, t('comments')), el('div', { class: 'pane-tools' }, hideButton())),
+    reviewHost);
+  const chatHost = el('div', { class: 'chat' });
+  const chatPanel = el('div', { class: 'side-panel', hidden: true },
+    el('div', { class: 'pane-head' }, el('span', { class: 'pane-title' }, t('chat')), el('div', { class: 'pane-tools' }, hideButton())),
+    chatHost);
+  const sidePanels = { files: filesPanel, review: reviewPanel, chat: chatPanel };
+  const sidebar = el('aside', { class: 'sidebar' }, filesPanel, reviewPanel, chatPanel);
+
+  const railButton = (view, label, glyph, badge) => el('button', {
+    class: 'rail-btn', type: 'button', title: label, 'aria-label': label, 'aria-pressed': 'false', onclick: () => toggleSide(view),
+  }, icon(glyph, 18), badge);
+  const railButtons = {
+    files: railButton('files', t('files'), ICONS.folder),
+    review: project.local ? null : railButton('review', t('comments'), ICONS.comment, commentCount),
+    chat: project.local ? null : railButton('chat', t('chat'), ICONS.chat, chatCount),
+  };
+  const rail = el('nav', { class: 'rail', 'aria-label': t('sidePanels') }, railButtons.files, railButtons.review, railButtons.chat);
 
   const pathLabel = el('span', { class: 'path-label' });
   const editorHost = el('div', { class: 'editor-host' });
@@ -149,8 +185,10 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
 
   const sidebarGutter = el('div', { class: 'gutter', role: 'separator', 'aria-orientation': 'vertical' });
   const previewGutter = el('div', { class: 'gutter', role: 'separator', 'aria-orientation': 'vertical' });
-  const workspace = el('div', { class: 'workspace' }, sidebar, sidebarGutter, editorPane, previewGutter, previewPane);
-  clear(root).append(el('div', { class: 'screen editor-screen' }, topbar, workspace));
+  const workspace = el('div', { class: 'workspace' }, rail, sidebar, sidebarGutter, editorPane, previewGutter, previewPane);
+  const focusExit = el('button', { class: 'focus-exit', type: 'button', hidden: true, title: 'Ctrl+Alt+F', onclick: () => setFocusMode(false) }, icon(ICONS.close, 13), t('focusExit'));
+  const screen = el('div', { class: 'screen editor-screen' }, topbar, workspace, focusExit);
+  clear(root).append(screen);
 
   // ------------------------------------------------------------ components
 
@@ -161,9 +199,11 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       markDirtyRow(path);
       if (live) live.onDocChanged(!!(info && info.remote));
       refreshAi();
+      refreshOutline();
       if (pref('autocompile', false)) autoCompile();
     },
-    onSelection: () => { if (live) live.onSelection(); refreshAi(); },
+    onSelection: () => { if (live) live.onSelection(); refreshAi(); markOutline(); },
+    onGeometry: () => { if (live) live.onGeometry(); },
     onAskAi: () => openAi(),
     onCommentClick: (id) => { if (live) live.openThread(id); },
     onAddComment: () => { if (live) live.startNew(); },
@@ -220,7 +260,10 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       textPath: () => { const file = currentPath ? project.get(currentPath) : null; return file && !file.binary ? currentPath : null; },
       anyPath: () => currentPath,
       openFile: (path) => openFile(path),
+      onPulse: (result) => { if (chat) chat.onPulse(result); },
     });
+    live.mountReview(reviewHost);
+    chat = createChat({ project, user, host: chatHost, badgeEl: chatCount, describeError });
   }
 
   if (!sharedCompiler) sharedCompiler = new Compiler();
@@ -276,6 +319,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
         show: (path, from, to) => { if (currentPath === path && editor.path === path) editor.showRange(from, to); },
       });
     }
+    if (layoutMode === 'editor') setLayout('split', true); // the AI tab lives in the preview pane
     showPreviewTab('ai');
     ai.focus();
   }
@@ -284,10 +328,14 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
 
   function applyLayout() {
     const total = workspace.clientWidth || window.innerWidth;
-    const sidebarWidth = sidebar.hidden ? 0 : Math.min(Math.max(pref('sidebarWidth', 232), 150), Math.max(150, total * 0.4));
+    const sidebarWidth = sidebar.hidden || focusMode ? 0 : Math.min(Math.max(pref('sidebarWidth', 232), 150), Math.max(150, total * 0.4));
     const previewWidth = Math.min(Math.max(pref('previewFraction', 0.46) * total, 240), Math.max(240, total - sidebarWidth - 280));
     sidebar.style.width = `${sidebarWidth}px`;
-    previewPane.style.width = `${previewWidth}px`;
+    previewPane.style.width = layoutMode === 'pdf' ? '' : `${previewWidth}px`; // alone, the preview takes what is left
+    if (!outlineEl.classList.contains('closed')) {
+      const room = filesPanel.clientHeight || 600;
+      outlineEl.style.height = `${Math.min(Math.max(pref('outlineHeight', 220), 70), Math.max(70, room - 150))}px`;
+    }
   }
 
   function makeResizable(gutter, onMove) {
@@ -295,7 +343,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       event.preventDefault();
       gutter.setPointerCapture(event.pointerId);
       document.body.classList.add('resizing');
-      const move = (moveEvent) => { onMove(moveEvent.clientX); applyLayout(); };
+      const move = (moveEvent) => { onMove(moveEvent.clientX, moveEvent.clientY); applyLayout(); };
       const up = () => {
         document.body.classList.remove('resizing');
         gutter.removeEventListener('pointermove', move);
@@ -307,23 +355,156 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       gutter.addEventListener('pointercancel', up);
     });
   }
-  makeResizable(sidebarGutter, (x) => writeSetting('texdesk.sidebarWidth', x - workspace.getBoundingClientRect().left));
+  makeResizable(sidebarGutter, (x) => writeSetting('texdesk.sidebarWidth', x - sidebar.getBoundingClientRect().left));
   makeResizable(previewGutter, (x) => {
     const rect = workspace.getBoundingClientRect();
     writeSetting('texdesk.previewFraction', Math.min(0.8, Math.max(0.15, (rect.right - x) / rect.width)));
   });
-  // The file list can be put away to give the editor its width; the button that brings it back sits in the editor's header.
+  makeResizable(outlineGutter, (x, y) => writeSetting('texdesk.outlineHeight', Math.round(filesPanel.getBoundingClientRect().bottom - y)));
+
+  // The side bar can be put away to give the editor its width; the button that brings it back sits in the editor's header.
   function setSidebarHidden(hidden, byUser) {
     sidebar.hidden = hidden;
     sidebarGutter.hidden = hidden;
     showFilesButton.hidden = !hidden;
+    showSide(sideView);
     applyLayout();
     if (!byUser) return;
     writeSetting('texdesk.sidebarHidden', hidden);
-    (hidden ? showFilesButton : hideFilesButton).focus(); // the button just pressed is gone; keep the keyboard on its counterpart
+    const target = hidden ? showFilesButton : sidePanels[sideView].querySelector('.side-hide');
+    if (target && target.offsetParent) target.focus(); // the button just pressed is gone; keep the keyboard on its counterpart
   }
+
+  function showSide(view) {
+    sideView = sidePanels[view] && railButtons[view] ? view : 'files';
+    for (const [key, panel] of Object.entries(sidePanels)) {
+      panel.hidden = key !== sideView;
+      const button = railButtons[key];
+      if (!button) continue;
+      const lit = key === sideView && !sidebar.hidden;
+      button.classList.toggle('active', lit);
+      button.setAttribute('aria-pressed', String(lit));
+    }
+    const shown = (key) => sideView === key && !sidebar.hidden && !focusMode;
+    if (live) live.setReviewVisible(shown('review'));
+    if (chat) chat.setVisible(shown('chat'));
+  }
+
+  /** A rail button: show that panel, or put the side bar away when it is the one already showing. */
+  function toggleSide(view) {
+    if (!sidebar.hidden && sideView === view) { setSidebarHidden(true, true); return; }
+    sideView = view;
+    writeSetting('texdesk.sidebarView', view);
+    setSidebarHidden(false, false);
+    writeSetting('texdesk.sidebarHidden', false);
+    if (view === 'chat' && chat) chat.focus();
+  }
+
+  /** 'split': editor and preview side by side; 'editor' or 'pdf': one of them alone. */
+  function setLayout(mode, save) {
+    layoutMode = mode;
+    workspace.dataset.layout = mode;
+    editorPane.hidden = mode === 'pdf';
+    previewPane.hidden = mode === 'editor';
+    previewGutter.hidden = mode !== 'split';
+    if (save) writeSetting('texdesk.layout', mode);
+    applyLayout();
+    showSide(sideView);
+  }
+
+  /** Nothing but the text and the preview: the top bar, the rail and the side bar step aside until it is switched off. */
+  function setFocusMode(on) {
+    focusMode = on;
+    screen.classList.toggle('focus-mode', on);
+    focusExit.hidden = !on;
+    applyLayout();
+    showSide(sideView);
+    if (on && layoutMode !== 'pdf') editor.focus();
+  }
+
+  function openPdfInTab() {
+    if (!lastPdf) { toast(t('compileFirst'), { type: 'warning' }); return; }
+    const url = URL.createObjectURL(new Blob([lastPdf], { type: 'application/pdf' }));
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 120000); // long enough for the new tab to have read it
+  }
+
+  function openLayoutMenu(button) {
+    popupMenu(button, [
+      { label: t('layoutSplit'), checked: layoutMode === 'split', run: () => setLayout('split', true) },
+      { label: t('layoutEditor'), checked: layoutMode === 'editor', run: () => setLayout('editor', true) },
+      { label: t('layoutPdf'), checked: layoutMode === 'pdf', run: () => setLayout('pdf', true) },
+      'separator',
+      { label: t('layoutPdfTab'), icon: ICONS.external, run: () => openPdfInTab() },
+      { label: t('focusMode'), icon: ICONS.focus, hint: 'Ctrl+Alt+F', run: () => setFocusMode(true) },
+    ], { align: 'right' });
+  }
+
+  // ------------------------------------------------------------ outline: the headings of the open file
+
+  const OUTLINE_LEVELS = { part: 0, chapter: 1, section: 2, subsection: 3, subsubsection: 4, paragraph: 5, subparagraph: 6 };
+
+  function outlineOf(text) {
+    const items = [];
+    const pattern = /\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\s*(?:\[[^\]]*\])?\s*\{/g;
+    for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+      const lineStart = text.lastIndexOf('\n', match.index) + 1;
+      if (/(^|[^\\])%/.test(text.slice(lineStart, match.index))) continue; // commented out
+      let depth = 1;
+      let end = pattern.lastIndex;
+      for (const limit = Math.min(text.length, end + 400); end < limit && depth; end++) {
+        if (text[end] === '\\') end++;
+        else if (text[end] === '{') depth++;
+        else if (text[end] === '}') depth--;
+      }
+      const title = text.slice(pattern.lastIndex, depth ? end : end - 1)
+        .replace(/\\(?:label|index)\s*\{[^}]*\}/g, '').replace(/\\[a-zA-Z]+\*?\s*|\\./g, '').replace(/[{}$~]/g, ' ').replace(/\s+/g, ' ').trim();
+      items.push({ level: OUTLINE_LEVELS[match[1]], title: title || `\\${match[1]}`, pos: match.index });
+    }
+    return items;
+  }
+
+  function renderOutline() {
+    const text = textOf(currentPath);
+    outlineItems = text == null ? [] : outlineOf(text);
+    clear(outlineList);
+    if (!outlineItems.length) { outlineList.append(el('p', { class: 'tree-empty' }, t('outlineEmpty'))); return; }
+    const top = Math.min(...outlineItems.map((item) => item.level));
+    for (const item of outlineItems) {
+      item.row = el('button', {
+        class: 'outline-row', type: 'button', title: item.title, style: { paddingLeft: `${10 + (item.level - top) * 14}px` },
+        onclick: () => { if (editor.path === currentPath) editor.gotoLine(editor.lineOf(item.pos)); },
+      }, item.title);
+      outlineList.append(item.row);
+    }
+    markOutline();
+  }
+  const refreshOutline = debounce(renderOutline, 400);
+
+  /** Light up the heading the cursor is under. */
+  function markOutline() {
+    if (!outlineItems.length || editor.path !== currentPath) return;
+    const head = editor.selection().head;
+    let current = null;
+    for (const item of outlineItems) { if (item.pos <= head) current = item; else break; }
+    for (const item of outlineItems) item.row.classList.toggle('current', item === current);
+  }
+
+  function setOutlineOpen(open, save) {
+    outlineEl.classList.toggle('closed', !open);
+    outlineChevron.classList.toggle('open', open);
+    outlineToggle.setAttribute('aria-expanded', String(open));
+    outlineGutter.hidden = !open;
+    if (!open) outlineEl.style.height = '';
+    if (save) writeSetting('texdesk.outlineOpen', open);
+    applyLayout();
+  }
+
   const onResize = () => applyLayout();
   window.addEventListener('resize', onResize);
+  sideView = pref('sidebarView', 'files');
+  setOutlineOpen(pref('outlineOpen', true) !== false, false);
+  setLayout(layoutMode, false);
   setSidebarHidden(pref('sidebarHidden', false) === true, false);
 
   // ------------------------------------------------------------ status
@@ -559,6 +740,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       binaryView.hidden = false;
       clear(binaryView).append(el('p', { class: 'hint' }, t('noFileOpen')));
       renderTree();
+      renderOutline();
       if (live) live.onFileOpened();
       return;
     }
@@ -587,6 +769,8 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       editor.showIssues(issues);
     }
     renderTree();
+    refreshOutline.cancel();
+    renderOutline();
     if (live) live.onFileOpened();
     refreshAi();
   }
@@ -638,6 +822,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       const hit = sourceAt(lastSynctex.parsed, page, x, y);
       const path = hit ? matchInput(hit.input, project.listFiles().filter((file) => !file.binary).map((file) => file.path)) : null;
       if (!path) { toast(t('syncNoSource'), { type: 'warning' }); return; }
+      if (layoutMode === 'pdf') setLayout('split', true); // the source has to be on screen to be shown
       if (path !== currentPath) openFile(path);
       editor.reveal(hit.line, word);
     } catch (error) {
@@ -668,6 +853,8 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       const errors = issues.filter((issue) => issue.severity === 'error').length;
       if (previewTab === 'ai') { /* stay with the conversation; the log tab shows the count */ }
       else if (!result.success || errors) showPreviewTab('log');
+      // With the preview put away nobody sees the log tab turn red.
+      if (layoutMode === 'editor' && (!result.success || errors)) toast(t('logErrors', { count: Math.max(errors, 1) }), { type: 'error' });
       else if (previewTab === 'log' && !issues.some((issue) => issue.severity === 'warning')) showPreviewTab('pdf');
     } catch (error) {
       issues = [{ severity: 'error', message: String(error && error.message ? error.message : error), file: null, line: null }];
@@ -714,7 +901,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       const clickable = issue.file && project.get(issue.file);
       return el(clickable ? 'button' : 'div', {
         class: `issue issue-${issue.severity}`, type: clickable ? 'button' : null,
-        onclick: clickable ? () => { openFile(issue.file); if (issue.line) editor.gotoLine(issue.line); } : null,
+        onclick: clickable ? () => { if (layoutMode === 'pdf') setLayout('split', true); openFile(issue.file); if (issue.line) editor.gotoLine(issue.line); } : null,
       },
       el('span', { class: 'issue-badge' }, t(`severity_${issue.severity}`)),
       el('span', { class: 'issue-message' }, issue.message),
@@ -940,7 +1127,14 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
         check(t('wordWrap'), pref('wrap', true), (value) => { writeSetting('texdesk.wrap', value); editor.setWrap(value); }),
         row(t('fontSize'), select([['12', '12'], ['13', '13'], ['14', '14'], ['15', '15'], ['16', '16'], ['18', '18']], String(pref('fontSize', 14)), (value) => { writeSetting('texdesk.fontSize', Number(value)); applyTheme(); })),
         row(t('theme'), select([['auto', t('themeAuto')], ['light', t('themeLight')], ['dark', t('themeDark')]], pref('theme', 'auto'), (value) => { writeSetting('texdesk.theme', value); applyTheme(); })),
-        row(t('editorTheme'), select(EDITOR_THEMES.map(([id, name]) => [id, name || t(id === 'paper' ? 'editorThemePaper' : 'editorThemeDefault')]), pref('editorTheme', 'default'), (value) => { writeSetting('texdesk.editorTheme', value); applyTheme(); })),
+        row(t('editorTheme'), el('select', { class: 'input', onchange: (event) => { writeSetting('texdesk.editorTheme', event.currentTarget.value); applyTheme(); } },
+          [[null, null], ['light', t('editorThemesLight')], ['dark', t('editorThemesDark')]].map(([tone, label]) => {
+            const options = EDITOR_THEMES.filter((scheme) => scheme[2] === tone)
+              .map(([id, name]) => [id, name || t(id === 'paper' ? 'editorThemePaper' : 'editorThemeDefault')])
+              .sort((a, b) => (tone ? a[1].localeCompare(b[1]) : 0))
+              .map(([id, name]) => el('option', { value: id, selected: id === pref('editorTheme', 'default') }, name));
+            return label ? el('optgroup', { label }, options) : options;
+          }))),
         check(t('hoverPreview'), pref('hoverPreview', true), (value) => writeSetting('texdesk.hoverPreview', value), t('hoverPreviewNote')),
         row(t('language'), select([['ko', '한국어'], ['en', 'English']], getLanguage(), (value) => { setLanguage(value); location.reload(); })),
         user ? el('h3', { class: 'section-title' }, t('account')) : null,
@@ -984,7 +1178,11 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
 
   const onKeydown = (event) => {
     if (event.defaultPrevented || !(event.ctrlKey || event.metaKey)) return;
-    if (event.altKey) { if (event.code === 'KeyA') { event.preventDefault(); openAi(); } return; }
+    if (event.altKey) {
+      if (event.code === 'KeyA') { event.preventDefault(); openAi(); }
+      else if (event.code === 'KeyF') { event.preventDefault(); setFocusMode(!focusMode); }
+      return;
+    }
     if (event.key === 's' || event.key === 'S') { event.preventDefault(); saveAndCompile(); }
     else if (event.key === 'Enter') { event.preventDefault(); compile(); }
   };
@@ -1002,8 +1200,10 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   return {
     destroy() {
       if (live) live.destroy();
+      if (chat) chat.destroy();
       if (ai) ai.destroy();
       refreshAi.cancel();
+      refreshOutline.cancel();
       autoCompile.cancel();
       project.removeEventListener('status', onStatus);
       project.removeEventListener('tree', onTree);
