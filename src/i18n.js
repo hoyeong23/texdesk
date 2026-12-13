@@ -37,6 +37,8 @@ const STRINGS = {
 
   // files
   files: ['파일', 'Files'],
+  filesHide: ['파일 목록 닫기', 'Hide file list'],
+  filesShow: ['파일 목록 열기', 'Show file list'],
   newFile: ['새 파일', 'New file'],
   newFileHere: ['이 폴더에 새 파일', 'New file here'],
   upload: ['파일 올리기', 'Upload files'],

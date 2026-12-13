@@ -104,19 +104,24 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   const treeEl = el('div', { class: 'tree', role: 'tree' });
   const fileInput = el('input', { type: 'file', multiple: true, hidden: true });
   let uploadTarget = '';
+  const hideFilesButton = el('button', { class: 'icon-btn', type: 'button', title: t('filesHide'), 'aria-label': t('filesHide'), onclick: () => setSidebarHidden(true, true) }, icon(ICONS.sidebar));
+  const showFilesButton = el('button', { class: 'icon-btn show-files', type: 'button', hidden: true, title: t('filesShow'), 'aria-label': t('filesShow'), onclick: () => setSidebarHidden(false, true) }, icon(ICONS.sidebar));
   const sidebar = el('aside', { class: 'sidebar' },
     el('div', { class: 'pane-head' },
       el('span', { class: 'pane-title' }, t('files')),
-      readOnly ? null : el('div', { class: 'pane-tools' },
-        el('button', { class: 'icon-btn', type: 'button', title: t('newFile'), 'aria-label': t('newFile'), onclick: () => newFile('') }, icon(ICONS.filePlus)),
-        el('button', { class: 'icon-btn', type: 'button', title: t('upload'), 'aria-label': t('upload'), onclick: () => { uploadTarget = ''; fileInput.click(); } }, icon(ICONS.upload)))),
+      el('div', { class: 'pane-tools' },
+        readOnly ? null : el('button', { class: 'icon-btn', type: 'button', title: t('newFile'), 'aria-label': t('newFile'), onclick: () => newFile('') }, icon(ICONS.filePlus)),
+        readOnly ? null : el('button', { class: 'icon-btn', type: 'button', title: t('upload'), 'aria-label': t('upload'), onclick: () => { uploadTarget = ''; fileInput.click(); } }, icon(ICONS.upload)),
+        hideFilesButton)),
     treeEl, fileInput);
 
   const pathLabel = el('span', { class: 'path-label' });
   const editorHost = el('div', { class: 'editor-host' });
   const binaryView = el('div', { class: 'binary-view', hidden: true });
   const editorPane = el('section', { class: 'editor-pane' },
-    el('div', { class: 'pane-head' }, pathLabel, readOnly ? el('span', { class: 'chip chip-warn' }, t('readOnly')) : null),
+    el('div', { class: 'pane-head' },
+      el('div', { class: 'pane-lead' }, showFilesButton, pathLabel),
+      readOnly ? el('span', { class: 'chip chip-warn' }, t('readOnly')) : null),
     editorHost, binaryView);
 
   const pdfTab = el('button', { class: 'tab active', type: 'button', role: 'tab', onclick: () => showPreviewTab('pdf') }, 'PDF');
@@ -279,7 +284,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
 
   function applyLayout() {
     const total = workspace.clientWidth || window.innerWidth;
-    const sidebarWidth = Math.min(Math.max(pref('sidebarWidth', 232), 150), Math.max(150, total * 0.4));
+    const sidebarWidth = sidebar.hidden ? 0 : Math.min(Math.max(pref('sidebarWidth', 232), 150), Math.max(150, total * 0.4));
     const previewWidth = Math.min(Math.max(pref('previewFraction', 0.46) * total, 240), Math.max(240, total - sidebarWidth - 280));
     sidebar.style.width = `${sidebarWidth}px`;
     previewPane.style.width = `${previewWidth}px`;
@@ -307,9 +312,19 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     const rect = workspace.getBoundingClientRect();
     writeSetting('texdesk.previewFraction', Math.min(0.8, Math.max(0.15, (rect.right - x) / rect.width)));
   });
+  // The file list can be put away to give the editor its width; the button that brings it back sits in the editor's header.
+  function setSidebarHidden(hidden, byUser) {
+    sidebar.hidden = hidden;
+    sidebarGutter.hidden = hidden;
+    showFilesButton.hidden = !hidden;
+    applyLayout();
+    if (!byUser) return;
+    writeSetting('texdesk.sidebarHidden', hidden);
+    (hidden ? showFilesButton : hideFilesButton).focus(); // the button just pressed is gone; keep the keyboard on its counterpart
+  }
   const onResize = () => applyLayout();
   window.addEventListener('resize', onResize);
-  applyLayout();
+  setSidebarHidden(pref('sidebarHidden', false) === true, false);
 
   // ------------------------------------------------------------ status
 
