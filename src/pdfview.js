@@ -18,13 +18,18 @@ const IS_FIREFOX = typeof navigator !== 'undefined' && /firefox/i.test(navigator
 export class PdfView {
   /**
    * @param {{onZoom?: (percent: number, fit: 'width'|'height'|null) => void, fit?: 'width'|'height'|null, percent?: number,
-   *          onPick?: (place: {page: number, x: number, y: number, word: string}) => void}} options
+   *          onPick?: (place: {page: number, x: number, y: number, word: string}) => void,
+   *          onPage?: (page: number, total: number) => void}} options
    *        `onPick`: the reader double-clicked or Ctrl+clicked; x and y are PDF points from the page's top left corner.
+   *        `onPage`: the page being read, or the number of pages, changed (0, 0 while there is no document).
    */
-  constructor(container, { onZoom = () => {}, onPick = () => {}, fit = 'width', percent = 100 } = {}) {
+  constructor(container, { onZoom = () => {}, onPick = () => {}, onPage = () => {}, fit = 'width', percent = 100 } = {}) {
     this.container = container;
     this.onZoom = onZoom;
     this.onPick = onPick;
+    this.onPage = onPage;
+    this._reported = '0/0';
+    this._wanted = null; // { page, top }: the page goToPage was asked for, until the reader scrolls away
     const pick = (event) => {
       const node = event.target instanceof Element ? event.target.closest('.pdf-page') : null;
       if (!node || !this.doc || !this.scale) return;
@@ -64,6 +69,47 @@ export class PdfView {
     window.addEventListener('blur', () => { this._pointerDown = false; this._settleSelection(); }, { signal });
     document.addEventListener('keyup', () => { if (!this._pointerDown) this._settleSelection(); }, { signal });
     document.addEventListener('selectionchange', () => this._onSelectionChange(), { signal });
+    container.addEventListener('scroll', () => this._reportPage(), { passive: true, signal });
+  }
+
+  // ---- which page is being read
+
+  /** The page that takes up most of the pane; of several shown in full, the first. */
+  get currentPage() {
+    if (!this.pages.length) return 0;
+    const top = this.container.scrollTop;
+    const bottom = top + this.container.clientHeight;
+    // Asked for by number: that page it is, as long as it is on screen and the reader has not scrolled since.
+    // (At a small zoom, or at the end of the document, it would otherwise not be the one that "wins".)
+    if (this._wanted && Math.abs(top - this._wanted.top) <= 2) return this._wanted.page;
+    this._wanted = null;
+    let best = 1;
+    let most = -1;
+    for (const page of this.pages) {
+      const from = page.node.offsetTop;
+      const to = from + page.node.offsetHeight;
+      if (from >= bottom) break;
+      const shown = Math.min(to, bottom) - Math.max(from, top);
+      if (shown > most + 0.5) { most = shown; best = page.number; }
+    }
+    return best;
+  }
+
+  _reportPage() {
+    const page = this.currentPage;
+    const key = `${page}/${this.pages.length}`;
+    if (key === this._reported) return;
+    this._reported = key;
+    this.onPage(page, this.pages.length);
+  }
+
+  /** Scrolls so that the page starts at the top of the pane. Numbers outside the document go to its first or last page. */
+  goToPage(number) {
+    if (!this.pages.length) return;
+    const page = this.pages[Math.min(this.pages.length, Math.max(1, Math.round(number))) - 1];
+    this.container.scrollTop = Math.max(0, page.node.offsetTop - 8);
+    this._wanted = { page: page.number, top: this.container.scrollTop }; // read back: the end of the document stops the scroll short
+    this._reportPage();
   }
 
   destroy() {
@@ -262,6 +308,8 @@ export class PdfView {
     const target = pages[Math.min(anchor.index, pages.length - 1)];
     if (target) this.container.scrollTop = target.node.offsetTop + anchor.fraction * target.node.offsetHeight;
     for (const page of pages) this.observer.observe(page.node);
+    this._wanted = null;
+    this._reportPage();
   }
 
   _onIntersect(entries) {

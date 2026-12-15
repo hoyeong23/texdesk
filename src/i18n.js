@@ -79,6 +79,8 @@ const STRINGS = {
   zoomIn: ['확대', 'Zoom in'],
   zoomOut: ['축소', 'Zoom out'],
   fitWidth: ['너비 맞춤', 'Fit width'],
+  pdfPage: ['쪽 번호', 'Page number'],
+  pdfPageHint: ['쪽 번호를 입력하고 Enter를 누르면 그 쪽으로 이동합니다', 'Type a page number and press Enter to go to it'],
   fitHeight: ['높이 맞춤', 'Fit height'],
   zoomMenu: ['확대 비율', 'Zoom level'],
 

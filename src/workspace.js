@@ -183,7 +183,26 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   const aiHost = el('div', { class: 'ai-host', hidden: true });
   const emptyPreview = el('div', { class: 'preview-empty' }, el('p', {}, t('previewEmpty')), el('p', { class: 'hint' }, 'Ctrl + Enter'));
   const stageBanner = el('div', { class: 'stage-banner', hidden: true });
+  // "3 / 12": the page being read, which can be typed over to go to another one.
+  let pdfPageNow = 0;
+  const pageInput = el('input', {
+    class: 'input page-input', type: 'text', inputmode: 'numeric', autocomplete: 'off', 'aria-label': t('pdfPage'), title: t('pdfPageHint'),
+    onfocus: () => pageInput.select(),
+    onblur: () => { pageInput.value = String(pdfPageNow); },
+    onkeydown: (event) => {
+      if (event.key === 'Escape') { pageInput.blur(); return; }
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      event.stopPropagation();
+      const wanted = Number.parseInt(pageInput.value, 10);
+      if (Number.isFinite(wanted)) pdf.goToPage(wanted);
+      pageInput.blur(); // shows the page actually reached
+    },
+  });
+  const pageTotal = el('span', { class: 'page-total' });
+  const pageBox = el('div', { class: 'page-box', hidden: true }, pageInput, pageTotal);
   const pdfTools = el('div', { class: 'pane-tools' },
+    pageBox,
     el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('zoomOut'), title: t('zoomOut'), onclick: () => pdf.zoomOut() }, icon(ICONS.zoomOut)),
     zoomLabel,
     el('button', { class: 'icon-btn', type: 'button', 'aria-label': t('zoomIn'), title: t('zoomIn'), onclick: () => pdf.zoomIn() }, icon(ICONS.zoomIn)),
@@ -242,6 +261,12 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   const pdf = new PdfView(pdfHost, {
     fit: pref('pdfFit', 'width'), percent: pref('pdfPercent', 100),
     onPick: (place) => { jumpToSource(place); },
+    onPage: (page, total) => {
+      pdfPageNow = page;
+      pageBox.hidden = !total;
+      pageTotal.textContent = `/ ${total}`;
+      if (document.activeElement !== pageInput) pageInput.value = String(page);
+    },
     onZoom: (percent, fit) => {
       zoomLabel.textContent = fit === 'width' ? t('fitWidth') : fit === 'height' ? t('fitHeight') : `${Math.round(percent)}%`;
       fitWidthButton.classList.toggle('active', fit === 'width');
