@@ -1,5 +1,8 @@
 // Continuous-scroll PDF preview built on PDF.js. Pages render lazily as they scroll into view,
 // and the reading position is kept when a new build replaces the document.
+//
+// Each page is a picture (canvas) with PDF.js's text layer on top: invisible text placed exactly over
+// the printed glyphs, so the reader can drag over the page to select and copy.
 
 import * as pdfjs from '../lib/pdf.min.mjs';
 import { clear, el } from './util.js';
@@ -10,6 +13,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL('../lib/pdf.worker.min.mjs', impor
 const ZOOM_STEPS = [25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400];
 const PX_PER_POINT = 96 / 72;
 const PADDING = 32; // .pdf-pages has 16px on every side
+const IS_FIREFOX = typeof navigator !== 'undefined' && /firefox/i.test(navigator.userAgent);
 
 export class PdfView {
   /**
@@ -33,6 +37,8 @@ export class PdfView {
     };
     container.addEventListener('dblclick', pick);
     container.addEventListener('click', (event) => { if (event.ctrlKey || event.metaKey) pick(event); });
+    // Pressing on text that is already selected would start dragging it, and it could be dropped into the editor by accident.
+    container.addEventListener('dragstart', (event) => event.preventDefault());
     this.pagesEl = el('div', { class: 'pdf-pages' });
     container.append(this.pagesEl);
     this.doc = null;
@@ -47,6 +53,88 @@ export class PdfView {
     this._layoutTimer = null;
     this._lastWidth = 0;
     this._lastHeight = 0;
+
+    this.textLayers = new Map(); // text layer element -> its .endOfContent element
+    this._pointerDown = false;
+    this._previousRange = null;
+    this._listeners = new AbortController();
+    const signal = this._listeners.signal;
+    document.addEventListener('pointerdown', () => { this._pointerDown = true; }, { signal });
+    document.addEventListener('pointerup', () => { this._pointerDown = false; this._settleSelection(); }, { signal });
+    window.addEventListener('blur', () => { this._pointerDown = false; this._settleSelection(); }, { signal });
+    document.addEventListener('keyup', () => { if (!this._pointerDown) this._settleSelection(); }, { signal });
+    document.addEventListener('selectionchange', () => this._onSelectionChange(), { signal });
+  }
+
+  destroy() {
+    this._listeners.abort();
+    this.observer.disconnect();
+    this.resizeObserver.disconnect();
+    clearTimeout(this._layoutTimer);
+    for (const page of this.pages) this._cancel(page);
+    if (this.task) Promise.resolve(this.task.destroy()).catch(() => {});
+  }
+
+  _cancel(page) {
+    if (page.task) page.task.cancel();
+    if (page.text) page.text.cancel();
+  }
+
+  // ---- selecting text
+  //
+  // A text layer is a set of absolutely placed spans with gaps between them. Left alone, dragging over a gap makes
+  // the browser jump the selection to the end (or start) of the whole page. PDF.js's viewer avoids that with an
+  // extra element, .endOfContent, which covers the page while a selection is being made and is moved next to the
+  // span the selection ends in, so a gap extends the selection by that one span at most. This follows the same
+  // method (TextLayerBuilder in pdf.js, Apache-2.0).
+
+  _settle(layer, end) {
+    layer.append(end);
+    end.style.width = '';
+    end.style.height = '';
+    end.style.userSelect = '';
+    layer.classList.remove('selecting');
+  }
+
+  _settleSelection() {
+    for (const [layer, end] of this.textLayers) this._settle(layer, end);
+  }
+
+  _onSelectionChange() {
+    if (!this.textLayers.size) return;
+    const selection = document.getSelection();
+    if (!selection || selection.rangeCount === 0) { this._settleSelection(); return; }
+    const range = selection.getRangeAt(0);
+    for (const [layer, end] of this.textLayers) {
+      if (range.intersectsNode(layer)) layer.classList.add('selecting');
+      else this._settle(layer, end);
+    }
+    if (IS_FIREFOX) return; // Firefox does not make the jump, and moving the element would disturb it
+
+    const previous = this._previousRange;
+    const movingStart = previous
+      && (range.compareBoundaryPoints(Range.END_TO_END, previous) === 0 || range.compareBoundaryPoints(Range.START_TO_END, previous) === 0);
+    let anchor = movingStart ? range.startContainer : range.endContainer;
+    if (anchor.nodeType === Node.TEXT_NODE) anchor = anchor.parentNode;
+    if (!movingStart && range.endOffset === 0 && !range.collapsed) {
+      // The selection ends just before this node: the last selected text is in what comes before it.
+      // (Not for a bare caret at the start of a span: the drag that follows begins in that span.)
+      try {
+        do {
+          while (!anchor.previousSibling) anchor = anchor.parentNode;
+          anchor = anchor.previousSibling;
+        } while (!anchor.childNodes.length);
+      } catch { anchor = null; }
+    }
+    const layer = anchor && anchor.parentElement ? anchor.parentElement.closest('.textLayer') : null;
+    const end = layer ? this.textLayers.get(layer) : null;
+    if (end) {
+      end.style.width = layer.style.width;
+      end.style.height = layer.style.height;
+      end.style.userSelect = 'text';
+      anchor.parentElement.insertBefore(end, movingStart ? anchor : anchor.nextSibling);
+    }
+    this._previousRange = range.cloneRange();
   }
 
   get hasDocument() { return !!this.doc; }
@@ -153,15 +241,18 @@ export class PdfView {
 
     for (const page of this.pages) {
       this.observer.unobserve(page.node);
-      if (page.task) page.task.cancel();
+      this._cancel(page);
     }
+    this.textLayers.clear();
+    this._previousRange = null;
     const pages = [];
     const fragment = document.createDocumentFragment();
     for (let number = 1; number <= doc.numPages; number++) {
       // Assume every page is the size of the first until it is actually rendered.
       const node = el('div', { class: 'pdf-page', style: { width: `${Math.floor(unit.width * scale)}px`, height: `${Math.floor(unit.height * scale)}px` } });
       node.dataset.page = number;
-      pages.push({ number, node, rendered: false, task: null });
+      node.style.setProperty('--scale-factor', String(scale)); // the text layer sizes itself and its fonts from this
+      pages.push({ number, node, rendered: false, task: null, text: null });
       fragment.append(node);
     }
     clear(this.pagesEl).append(fragment);
@@ -198,8 +289,29 @@ export class PdfView {
       page.task = null;
       if (generation !== this.generation) return;
       clear(page.node).append(canvas);
+      this._renderText(page, pdfPage, generation);
     } catch (error) {
       if (error && error.name !== 'RenderingCancelledException') page.rendered = false;
     }
+  }
+
+  /** The selectable text over a page. The page is already readable without it, so a failure here is not reported. */
+  async _renderText(page, pdfPage, generation) {
+    const layer = el('div', { class: 'textLayer' });
+    try {
+      page.text = new pdfjs.TextLayer({
+        textContentSource: pdfPage.streamTextContent(),
+        container: layer,
+        viewport: pdfPage.getViewport({ scale: this.scale }),
+      });
+      await page.text.render();
+    } catch {
+      return; // cancelled by a new layout, or a page whose text cannot be read
+    }
+    if (generation !== this.generation) return;
+    const end = el('div', { class: 'endOfContent' });
+    layer.append(end);
+    this.textLayers.set(layer, end);
+    page.node.append(layer);
   }
 }

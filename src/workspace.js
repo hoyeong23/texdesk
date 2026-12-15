@@ -1202,6 +1202,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     destroy() {
       if (live) live.destroy();
       if (chat) chat.destroy();
+      pdf.destroy();
       if (ai) ai.destroy();
       refreshAi.cancel();
       refreshOutline.cancel();

@@ -367,6 +367,34 @@ body.resizing .preview-body, body.resizing .editor-host { pointer-events: none; 
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; min-width: min-content; }
 .pdf-page { background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22); flex: none; }
 .pdf-page canvas { display: block; width: 100%; height: 100%; }
+/* The invisible, selectable text PDF.js lays over each page. These rules come from pdf.js's own viewer
+   stylesheet (pdf_viewer.css, Apache-2.0); the library computes positions and font sizes from the variables. */
+.pdf-page {
+  position: relative;
+  --scale-factor: 1; --user-unit: 1; --total-scale-factor: calc(var(--scale-factor) * var(--user-unit));
+  --scale-round-x: 1px; --scale-round-y: 1px;
+}
+.textLayer {
+  position: absolute; inset: 0; overflow: clip; z-index: 0; transform-origin: 0 0;
+  line-height: 1; text-align: initial; letter-spacing: normal; word-spacing: normal;
+  -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; color-scheme: only light;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; }
+.textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1; --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.textLayer .markedContent { display: contents; }
+.textLayer span[role="img"] { user-select: none; cursor: default; }
+.textLayer ::selection { background: rgb(40 110 255 / 0.3); color: transparent; }
+.textLayer br::selection { background: transparent; }
+.textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.textLayer.selecting .endOfContent { top: 0; }
 .preview-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--fg-muted); text-align: center; padding: 24px; }
 .stage-banner {
   position: absolute; left: 16px; right: 16px; top: 16px; z-index: 3;
