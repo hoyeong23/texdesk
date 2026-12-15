@@ -213,11 +213,12 @@ supabase/live.sql       메모, 채팅, 접속자 위치 (schema.sql 다음에 �
 src/main.js             라우팅, 로그인·회원가입, 프로젝트 목록
 src/workspace.js        편집 화면 (왼쪽 패널, 목차, 레이아웃, 미리보기, 공유·기록·설정 대화상자)
 src/project.js          파일 상태와 동기화 (받기 · diff3 병합 · 저장)
+src/store.js            브라우저 저장소 (파일 캐시, 체험 프로젝트, 지난 PDF, 받아온 TeX 패키지)
 src/backend.js          Supabase 호출 (계정, 프로젝트, 멤버, 파일, 기록, 메모)
 src/live.js             메모(리뷰 패널 포함)와 접속자 표시
 src/chat.js             멤버 채팅
 src/account.js          계정 대화상자, 오류 문구
-src/compiler.js         TeX 엔진 호출, 로그 해석
+src/compiler.js         TeX 엔진 호출, 받아온 패키지 기억, 로그 해석
 src/editor.js           CodeMirror 6 편집기, LaTeX 자동완성
 src/pdfview.js          PDF.js 미리보기 (끌어서 선택하는 글자 층 포함)
 src/preview.js          수식·표·그림 마우스 오버 미리보기

@@ -11,6 +11,7 @@ import { getLanguage, setLanguage, t } from './i18n.js';
 import { createLive } from './live.js';
 import { PdfView } from './pdfview.js';
 import { graphicFolders } from './preview.js';
+import { loadLastPdf, saveLastPdf } from './store.js';
 import { matchInput, parseSynctex, sourceAt } from './synctex.js';
 import { EDITOR_THEMES, applyTheme } from './theme.js';
 import { confirmDialog, modal, popupMenu, promptDialog, toast } from './ui.js';
@@ -38,6 +39,15 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   let rawLog = '';
   let lastPdf = null;
   let lastSynctex = null; // { raw, parsed } for the PDF on screen
+  let closed = false;
+  // PDFs go on screen one after another, so the one remembered from last time can never land on top of a fresh build.
+  let showing = Promise.resolve();
+  const showPdf = (bytes) => {
+    const run = showing.then(() => (closed || lastPdf !== bytes ? null : pdf.show(bytes)));
+    showing = run.catch(() => {});
+    return run;
+  };
+  const pdfKey = project.id || 'local';
   let compiling = false;
   let compileAgain = false;
   let previewTab = 'pdf';
@@ -849,7 +859,8 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
         lastPdf = result.pdf;
         lastSynctex = result.synctex ? { raw: result.synctex, parsed: null } : null;
         emptyPreview.hidden = true;
-        await pdf.show(result.pdf);
+        await showPdf(result.pdf);
+        saveLastPdf(pdfKey, { pdf: result.pdf, synctex: result.synctex });
       }
       const errors = issues.filter((issue) => issue.severity === 'error').length;
       if (previewTab === 'ai') { /* stay with the conversation; the log tab shows the count */ }
@@ -1196,10 +1207,19 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   updateStatus();
   const initial = projectPrefs.open && project.get(projectPrefs.open) ? projectPrefs.open : mainFile() || (project.listFiles()[0] || {}).path;
   openFile(initial);
+  // What this project looked like last time is shown at once; starting the engine and the first build take a few seconds.
+  loadLastPdf(pdfKey).then((saved) => {
+    if (!saved || !saved.pdf || lastPdf || closed) return null;
+    lastPdf = saved.pdf;
+    lastSynctex = saved.synctex ? { raw: saved.synctex, parsed: null } : null;
+    emptyPreview.hidden = true;
+    return showPdf(saved.pdf);
+  }).catch(() => {});
   if (mainFile()) compile();
 
   return {
     destroy() {
+      closed = true;
       if (live) live.destroy();
       if (chat) chat.destroy();
       pdf.destroy();

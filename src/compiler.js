@@ -1,6 +1,7 @@
 // LaTeX compilation in the browser (TeX Live 2026 compiled to WebAssembly) and log parsing.
 
 import { BusyTexRunner } from '../vendor/texlyre-busytex/index.js';
+import { loadTexCache, saveTexCache } from './store.js';
 import { extensionOf, readSetting, writeSetting } from './util.js';
 
 const BASE = new URL('../vendor/busytex', import.meta.url).href;
@@ -13,6 +14,18 @@ export const ENGINES = {
   xelatex: { label: 'XeLaTeX', driver: 'xetex_bibtex8_dvipdfmx' },
   lualatex: { label: 'LuaLaTeX', driver: 'luahbtex_bibtex8' },
 };
+
+// What the engine asked the package server for is remembered in the browser. Without that, the first compile after
+// every page load asks again, one request per file, including the many optional files the server does not have:
+// about three seconds even for a document whose packages are all in the bundle.
+const REMOTE_DIR = '/tmp/texlive_remote';      // where the engine keeps fetched files (busytex.js, KPSE_REMOTE)
+const REMOTE_MISSES = '.misses.json';
+const REMOTE_CACHE_ID = 'texlive2026-1';       // change to throw every browser's copy away
+const REMOTE_CACHE_AGE = 30 * 24 * 3600 * 1000; // the server may gain files; ask again after a month
+const REMOTE_CACHE_BYTES = 80 * 1024 * 1024;
+
+/** A worker that stopped answering must not hold up every later compile. */
+const within = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))]);
 
 // The larger bundle contains the smaller one, so exactly one is loaded.
 const LEVELS = ['basic', 'recommended'];
@@ -42,8 +55,9 @@ const PACKAGE_PATTERN = /\\(usepackage|RequirePackage|documentclass|LoadClass|bi
 /**
  * Which TeX Live bundle the project needs, judged from the packages and classes it names.
  * Anything in neither bundle is fetched file-by-file from the remote endpoint, when that is enabled.
+ * `named` collects every package and class name seen, for the caller to notice when the set changes.
  */
-async function requiredLevel(files) {
+async function requiredLevel(files, named = new Set()) {
   const lists = await loadPackageLists();
   const localNames = new Set(files.map((file) => file.path.split('/').pop()));
   let level = 'basic';
@@ -54,6 +68,7 @@ async function requiredLevel(files) {
       const kind = match[1].includes('lass') ? 'cls' : match[1] === 'bibliographystyle' ? 'bst' : 'sty';
       for (const raw of match[2].split(',')) {
         const name = `${raw.trim()}.${kind}`;
+        if (raw.trim()) named.add(name);
         if (!raw.trim() || localNames.has(name) || lists.basic.has(name)) continue;
         if (lists.recommended.has(name)) level = 'recommended';
       }
@@ -69,6 +84,10 @@ export class Compiler {
     this.level = null;
     this.remote = null;
     this.queue = Promise.resolve();
+    this.restoredInto = null;   // the runner that was given the remembered remote files
+    this.restoredAny = false;   // whether there was anything to give it
+    this.savedFor = null;       // the engine and set of packages whose remote files were last written to the browser
+    this.retriedFor = null;     // see _compile: a remembered "not there" is doubted once per set of packages
   }
 
   async _ensureRunner(level) {
@@ -90,6 +109,50 @@ export class Compiler {
     writeSetting('texdesk.texLevel', level);
   }
 
+  /** Hands a new engine what earlier page loads fetched from the package server, so it does not ask again. */
+  async _restoreRemote() {
+    if (this.restoredInto === this.runner) return;
+    this.restoredInto = this.runner;
+    this.restoredAny = false;
+    try {
+      const saved = await loadTexCache();
+      if (!saved || saved.id !== REMOTE_CACHE_ID || saved.endpoint !== REMOTE_ENDPOINT || !(Date.now() - saved.at < REMOTE_CACHE_AGE)) return;
+      if (saved.files.length) await within(this.runner.writeTexliveRemoteFiles(saved.files), 15000);
+      if (saved.misses.length) await within(this.runner.writeTexliveRemoteMisses(saved.misses), 15000);
+      this.restoredAny = saved.files.length + saved.misses.length > 0;
+    } catch { /* a cache that cannot be read only costs time */ }
+  }
+
+  /** Writes what the engine has fetched so far (and what it was told does not exist) to the browser. */
+  async _saveRemote(signature) {
+    if (!this.runner || this.savedFor === signature) return;
+    const runner = this.runner;
+    try {
+      // The engine keeps the names it was refused in memory; registering none makes it write the whole list to a file.
+      await within(runner.writeTexliveRemoteMisses([]), 15000);
+      const entries = await within(runner.readProjectFiles(REMOTE_DIR), 15000);
+      const files = [];
+      let misses = [];
+      let bytes = 0;
+      for (const entry of entries) {
+        if (entry.path === REMOTE_MISSES) {
+          try { misses = JSON.parse(new TextDecoder().decode(entry.content)).filter((key) => typeof key === 'string'); } catch { /* keep none */ }
+          continue;
+        }
+        // Stored as <kpathsea format number>_<file name>; registering it under that name puts it back at the same path.
+        const cut = entry.path.indexOf('_');
+        const format = Number(entry.path.slice(0, cut));
+        if (cut < 1 || !Number.isInteger(format) || entry.path.includes('/')) continue;
+        bytes += entry.content.length;
+        if (bytes > REMOTE_CACHE_BYTES) break;
+        files.push({ name: entry.path.slice(cut + 1), format, content: entry.content });
+      }
+      if (this.runner !== runner) return;
+      await saveTexCache({ id: REMOTE_CACHE_ID, endpoint: REMOTE_ENDPOINT, at: Date.now(), files, misses });
+      this.savedFor = signature;
+    } catch { /* try again after the next compile */ }
+  }
+
   /** Warm the engine up in the background so the first compile is quick. */
   preload() {
     this.queue = this.queue.then(() => this._ensureRunner('basic')).catch(() => {});
@@ -101,7 +164,8 @@ export class Compiler {
    */
   compile(job) {
     const run = this.queue.then(() => this._compile(job));
-    this.queue = run.catch(() => {});
+    // After the result is out: remember the remote files, before the next compile uses the engine again.
+    this.queue = run.then((result) => (job.useRemote && result.remoteSignature ? this._saveRemote(result.remoteSignature) : null)).catch(() => {});
     return run;
   }
 
@@ -109,11 +173,16 @@ export class Compiler {
     const started = performance.now();
     const driver = (ENGINES[engine] || ENGINES.pdflatex).driver;
     let level = 'basic';
-    try { level = await requiredLevel(files); } catch { /* lists unavailable: start small, escalate on failure */ }
+    const named = new Set();
+    try { level = await requiredLevel(files, named); } catch { /* lists unavailable: start small, escalate on failure */ }
+    // Other packages or another engine mean other files may have been fetched: that is when the browser's copy is rewritten.
+    const signature = `${driver}|${[...named].sort().join(',')}`;
 
     let result;
+    let restore = useRemote;
     for (;;) {
       await this._ensureRunner(level);
+      if (restore) await this._restoreRemote();
       this.onStage({ stage: 'compile' });
       try {
         result = await this.runner.compile(files, main, null, null, null, null, 'silent', driver, null, useRemote ? REMOTE_ENDPOINT : undefined);
@@ -128,6 +197,19 @@ export class Compiler {
         level = LEVELS[rank(this.level) + 1];
         continue;
       }
+      // A file is missing and this engine was told, from memory, what the server does not have. That memory may be
+      // wrong (the server was unwell that day), so forget it and ask afresh: once per set of packages, because
+      // a file that really does not exist would otherwise double the time of every compile.
+      if (missing && useRemote && this.restoredAny && this.restoredInto === this.runner && this.retriedFor !== signature) {
+        this.retriedFor = signature;
+        this.savedFor = null;
+        await saveTexCache(null);
+        this.runner.terminate();
+        this.runner = null;
+        this.restoredInto = null;
+        restore = false;
+        continue;
+      }
       break;
     }
 
@@ -139,6 +221,7 @@ export class Compiler {
       rawLog,
       issues: parseLog(result, main),
       ms: performance.now() - started,
+      remoteSignature: signature,
     };
   }
 }

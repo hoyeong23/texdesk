@@ -7,6 +7,7 @@ import {
 } from './backend.js';
 import { t } from './i18n.js';
 import { Project, starterFiles } from './project.js';
+import { clearLastPdfs } from './store.js';
 import { applyTheme } from './theme.js';
 import { confirmDialog, popupMenu, promptDialog, toast } from './ui.js';
 import { ICONS, clear, el, encodeUtf8, icon } from './util.js';
@@ -33,6 +34,7 @@ function parseRoute() {
 
 async function logout() {
   await signOut();
+  clearLastPdfs(); // the next person at this browser must not be shown this account's papers
   session.user = null;
   if (location.hash && location.hash !== '#/') location.hash = '#/';
   else render();
@@ -60,6 +62,7 @@ async function render() {
     if (error && error.code === 'tex_not_signed_in') {
       session.user = null;
       await signOut();
+      clearLastPdfs();
       return renderAuth(id).catch(renderError);
     }
     renderError(error);
