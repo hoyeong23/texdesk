@@ -315,8 +315,13 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
     const error = el('p', { class: 'field-error', role: 'alert' });
     const input = el('textarea', {
       class: 'input comment-input', rows: id ? '2' : '3', maxlength: '4000',
-      placeholder: id ? t('replyPlaceholder') : t('commentPlaceholder'), 'aria-label': id ? t('reply') : t('addComment'),
-      onkeydown: (event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); } },
+      placeholder: id ? t('replyPlaceholder') : t('commentPlaceholder'), 'aria-label': id ? t('reply') : t('addComment'), title: t('commentHint'),
+      onkeydown: (event) => {
+        // Enter posts; Shift+Enter starts a new line. While a Korean syllable is still being composed, Enter only finishes it.
+        if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+        event.preventDefault(); // also keeps Ctrl+Enter from compiling (the window's handler skips handled keys)
+        submit();
+      },
     });
     const send = el('button', { class: 'btn btn-primary btn-small', type: 'button', onclick: () => submit() }, id ? t('reply') : t('commentPost'));
     const head = el('div', { class: 'comment-thread' });
@@ -338,7 +343,7 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
 
     function submit() {
       const body = input.value.trim();
-      if (!body) { input.focus(); return; }
+      if (!body || send.disabled) { input.focus(); return; } // disabled: the last Enter is still on its way
       if (id) {
         run(async () => {
           await addComment(project.id, { path: '', pos: 0, quote: '', prefix: '', suffix: '', body, parent: id });
@@ -357,14 +362,19 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
         el('span', { class: 'comment-dot', style: { backgroundColor: colorOf(entry.author_id || entry.author) } }),
         el('span', { class: 'comment-author' }, entry.author || '?'),
         el('span', { class: 'comment-time' }, when(entry.at)),
-        canDelete(entry) ? el('button', {
-          class: 'icon-btn comment-del', type: 'button', title: t('delete'), 'aria-label': t('delete'),
-          onclick: async () => {
-            if (!await confirmDialog({ title: t('delete'), message: t('commentDeleteConfirm'), confirmLabel: t('delete'), danger: true })) return;
-            run(() => deleteComment(entry.id));
-          },
+        // A reply has its own bin. The comment itself is deleted with the labelled button below, next to "resolve".
+        entry.parent && canDelete(entry) ? el('button', {
+          class: 'icon-btn comment-del', type: 'button', title: t('replyDelete'), 'aria-label': t('replyDelete'), onclick: () => remove(entry),
         }, icon(ICONS.trash, 14)) : null),
       el('div', { class: 'comment-body' }, entry.body));
+
+    async function remove(entry) {
+      const ok = await confirmDialog({
+        title: t(entry.parent ? 'replyDelete' : 'commentDelete'), message: t(entry.parent ? 'replyDeleteConfirm' : 'commentDeleteConfirm'),
+        confirmLabel: t('delete'), danger: true,
+      });
+      if (ok) run(() => deleteComment(entry.id), { closeAfter: !entry.parent });
+    }
 
     function render() {
       clear(head);
@@ -384,6 +394,7 @@ export function createLive({ project, user, editor, treeEl, peersEl, countEl, te
         ...[comment, ...repliesOf(id)].map(entryView),
         comment.resolved_at ? el('p', { class: 'hint' }, t('resolvedBy', { name: comment.resolved_by || '' })) : null,
       ].filter(Boolean));
+      if (canDelete(comment)) tools.append(el('button', { class: 'btn btn-small comment-delete', type: 'button', onclick: () => remove(comment) }, t('delete')));
       if (closable) tools.append(el('button', { class: 'btn btn-small', type: 'button', onclick: () => close() }, t('close')));
       if (canResolve(comment)) {
         tools.append(el('button', {
