@@ -1,17 +1,23 @@
 // The source editor: CodeMirror 6 with LaTeX highlighting, completion, and remote-change patching.
 
 import {
-  Annotation, Compartment, Decoration, EditorSelection, EditorState, EditorView, HighlightStyle, StateEffect, StateField,
+  Annotation, Compartment, Decoration, EditorState, EditorView, HighlightStyle, StateEffect, StateField,
   StreamLanguage, Transaction, WidgetType,
   autocompletion, bracketMatching, closeBrackets, closeBracketsKeymap, completionKeymap, defaultKeymap, diffIndices,
-  drawSelection, dropCursor, highlightActiveLine, highlightActiveLineGutter, highlightSelectionMatches,
+  drawSelection, dropCursor, foldAll, foldKeymap, highlightActiveLine, highlightActiveLineGutter, highlightSelectionMatches,
   highlightSpecialChars, history, historyKeymap, indentOnInput, indentUnit, indentWithTab, keymap, lineNumbers,
-  lintGutter, search, searchKeymap, setDiagnostics, snippetCompletion, stex, syntaxHighlighting, tags,
+  lintGutter, openSearchPanel, redo, redoDepth, search, searchKeymap, setDiagnostics, snippetCompletion, stex, syntaxHighlighting, tags,
+  toggleComment, undo, undoDepth, unfoldAll,
 } from '../lib/vendor.js';
-import { hoverPreview } from './preview.js';
+import { createFindBar } from './findbar.js';
+import { t } from './i18n.js';
+import { cursorPreview, hoverPreview } from './preview.js';
+import { changeCase, continueList, headingAt, insertMath, insertText, latexFolding, listAt, setHeading, surround, toggleList } from './texedit.js';
 import { extensionOf } from './util.js';
+import { visualMode } from './visual.js';
 
 const remoteChange = Annotation.define();
+const TEX_FILES = new Set(['tex', 'sty', 'cls', 'bib', 'ltx', 'tikz', 'bst', 'def', 'bbl']);
 
 // Lines lit up for a moment after a jump from the PDF or from an AI edit, so the eye finds them.
 const setFlash = StateEffect.define(); // the starts of the lines, or null to clear
@@ -43,11 +49,13 @@ const highlight = HighlightStyle.define([
 const theme = EditorView.theme({
   '&': { height: '100%', fontSize: 'var(--editor-font-size)', color: 'var(--fg)', backgroundColor: 'var(--editor-bg)' },
   '&.cm-focused': { outline: 'none' },
-  '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.6' },
+  '.cm-scroller': { fontFamily: 'var(--editor-font, var(--mono))', lineHeight: 'var(--editor-line-height, 1.6)' },
   '.cm-content': { caretColor: 'var(--fg)', padding: '10px 0' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--fg)' },
   '.cm-gutters': { backgroundColor: 'var(--editor-bg)', color: 'var(--fg-faint)', border: 'none' },
-  '.cm-lineNumbers .cm-gutterElement': { padding: '0 10px 0 14px', minWidth: '40px' },
+  '.cm-lineNumbers .cm-gutterElement': { padding: '0 4px 0 14px', minWidth: '34px' },
+  '.cm-foldGutter .cm-gutterElement': { width: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center' },
+  '.cm-foldPlaceholder': { margin: '0 4px', padding: '0 6px', border: '1px solid var(--border)', borderRadius: '6px', backgroundColor: 'var(--surface)', color: 'var(--fg-muted)' },
   // The selection is drawn underneath the text, so line and match backgrounds have to be see-through.
   '.cm-activeLine': { backgroundColor: 'var(--editor-active)' },
   '.cm-activeLineGutter': { backgroundColor: 'var(--editor-active)', color: 'var(--fg-muted)' },
@@ -223,14 +231,6 @@ function completionSource(getProjectData) {
   };
 }
 
-const wrapSelection = (before, after) => (view) => {
-  view.dispatch(view.state.changeByRange((range) => ({
-    changes: [{ from: range.from, insert: before }, { from: range.to, insert: after }],
-    range: EditorSelection.range(range.anchor + before.length, range.head + before.length),
-  })), { userEvent: 'input' });
-  return true;
-};
-
 // ---------------------------------------------------------------- minimal patches for remote edits
 
 function lineOffsets(lines) {
@@ -279,53 +279,86 @@ export function computeChanges(oldText, newText) {
 
 // ---------------------------------------------------------------- editor
 
+/** What can be switched while the editor is open, with the values it starts with. */
+const DEFAULTS = { keys: null, wrap: true, blink: true, visual: false, complete: true, brackets: true, math: true, spell: true };
+
 export class Editor {
   /**
    * @param {HTMLElement} parent
    * @param {{onChange: (path: string, text: string, info: {remote: boolean}) => void, onSave: () => void, onCompile: () => void, getProjectData: () => object,
-   *          onSelection?: () => void, onCommentClick?: (id: string) => void, onAddComment?: () => void}} hooks
+   *          onSelection?: () => void, onCommentClick?: (id: string) => void, onAddComment?: () => void,
+   *          onGotoLine?: () => void, onFiles?: (files: File[]) => boolean}} hooks  `onFiles`: files pasted or dropped into the text; true when they were taken
    */
   constructor(parent, hooks) {
-    this.hooks = { onSelection: () => {}, onCommentClick: () => {}, onAddComment: () => {}, onAskAi: () => {}, onGeometry: () => {}, getPreviewContext: () => ({ sources: [], folders: [], getFile: () => null }), ...hooks };
+    this.hooks = { onSelection: () => {}, onCommentClick: () => {}, onAddComment: () => {}, onAskAi: () => {}, onGeometry: () => {}, onFiles: () => false, onGotoLine: () => {}, getPreviewContext: () => ({ sources: [], folders: [], getFile: () => null }), ...hooks };
     this._flashTimer = null;
     this.states = new Map();
+    this.scrolls = new Map();
     this.path = null;
-    this.wrap = new Compartment();
     this.readOnly = new Compartment();
-    this.wrapEnabled = true;
+    this.options = { ...DEFAULTS };
+    this.compartments = Object.fromEntries(Object.keys(DEFAULTS).map((name) => [name, new Compartment()]));
+    // Made once and used for every file: a new instance would lose its state each time a file is opened.
+    const context = () => this.hooks.getPreviewContext();
+    this.features = {
+      visual: visualMode(context), math: cursorPreview(context),
+      complete: autocompletion({ override: [completionSource(this.hooks.getProjectData)], icons: false }),
+      steady: drawSelection({ cursorBlinkRate: 0 }), blinking: drawSelection(),
+    };
     this.view = new EditorView({ parent, state: EditorState.create({ doc: '' }) });
   }
 
+  /** The extension that stands for the present value of an option, in a file with that name. */
+  _option(name, path) {
+    const value = this.options[name];
+    const isTex = TEX_FILES.has(extensionOf(path));
+    switch (name) {
+      case 'keys': return value || [];
+      case 'wrap': return value ? EditorView.lineWrapping : [];
+      case 'blink': return value ? this.features.blinking : this.features.steady;
+      case 'visual': return value && /^(tex|ltx)$/.test(extensionOf(path)) ? this.features.visual : [];
+      case 'complete': return value && isTex ? this.features.complete : [];
+      case 'math': return value && isTex ? this.features.math : [];
+      case 'brackets': return value ? closeBrackets() : [];
+      default: return EditorView.contentAttributes.of({ spellcheck: String(!!value), autocorrect: 'off', autocapitalize: 'off' });
+    }
+  }
+
   _extensions(path, readOnly) {
-    const isTex = ['tex', 'sty', 'cls', 'bib', 'ltx', 'tikz', 'bst', 'def', 'bbl'].includes(extensionOf(path));
+    const isTex = TEX_FILES.has(extensionOf(path));
     return [
-      lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), history(), drawSelection(), dropCursor(),
-      EditorState.allowMultipleSelections.of(true), indentOnInput(), bracketMatching(), closeBrackets(),
-      highlightActiveLine(), highlightSelectionMatches(), search({ top: true }), lintGutter(),
+      Object.entries(this.compartments).map(([name, compartment]) => compartment.of(this._option(name, path))),
+      lintGutter(), lineNumbers(), isTex ? latexFolding((open) => t(open ? 'fold' : 'unfold')) : [],
+      highlightActiveLineGutter(), highlightSpecialChars(), history(), dropCursor(),
+      EditorState.allowMultipleSelections.of(true), indentOnInput(), bracketMatching(),
+      highlightActiveLine(), highlightSelectionMatches(), search({ top: true, createPanel: createFindBar }),
       indentUnit.of('  '), EditorState.tabSize.of(2),
       syntaxHighlighting(highlight), theme, commentField, peerField, flashField,
       isTex ? hoverPreview(() => this.hooks.getPreviewContext()) : [],
       isTex ? StreamLanguage.define(stex) : [],
-      isTex ? autocompletion({ override: [completionSource(this.hooks.getProjectData)], icons: false }) : [],
-      this.wrap.of(this.wrapEnabled ? EditorView.lineWrapping : []),
       this.readOnly.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
-      EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'off', autocapitalize: 'off' }),
       keymap.of([
         { key: 'Mod-s', preventDefault: true, run: () => { this.hooks.onSave(); return true; } },
         { key: 'Mod-Enter', preventDefault: true, run: () => { this.hooks.onCompile(); return true; } },
-        { key: 'Mod-b', preventDefault: true, run: wrapSelection('\\textbf{', '}') },
-        { key: 'Mod-i', preventDefault: true, run: wrapSelection('\\textit{', '}') },
+        { key: 'Mod-b', preventDefault: true, run: surround('\\textbf{', '}') },
+        { key: 'Mod-i', preventDefault: true, run: surround('\\textit{', '}') },
+        { key: 'Mod-u', preventDefault: true, run: changeCase(true) },
+        { key: 'Mod-Shift-u', preventDefault: true, run: changeCase(false) },
+        ...(isTex ? [{ key: 'Enter', run: continueList }] : []),
+        { key: 'Mod-Alt-g', preventDefault: true, run: () => { this.hooks.onGotoLine(); return true; } },
         { key: 'Mod-Alt-m', preventDefault: true, run: () => { this.hooks.onAddComment(); return true; } },
         { key: 'Mod-Alt-a', preventDefault: true, run: () => { this.hooks.onAskAi(); return true; } },
-        ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab,
+        ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, ...completionKeymap, indentWithTab,
       ]),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged && this.path === path) {
+        if (!this.path) return; // while files are being switched
+        // Not the name this state was made for: the file may have been renamed since.
+        if (update.docChanged) {
           const remote = update.transactions.some((transaction) => transaction.annotation(remoteChange));
-          this.hooks.onChange(path, update.state.doc.toString(), { remote });
+          this.hooks.onChange(this.path, update.state.doc.toString(), { remote });
         }
-        if ((update.selectionSet || update.docChanged || update.focusChanged) && this.path === path) this.hooks.onSelection();
-        if ((update.geometryChanged || update.heightChanged || update.viewportChanged) && this.path === path) this.hooks.onGeometry();
+        if (update.selectionSet || update.docChanged || update.focusChanged) this.hooks.onSelection();
+        if (update.geometryChanged || update.heightChanged || update.viewportChanged) this.hooks.onGeometry();
       }),
       EditorView.domEventHandlers({
         click: (event, view) => {
@@ -333,23 +366,49 @@ export class Editor {
           if (mark && view.state.selection.main.empty) this.hooks.onCommentClick(mark.dataset.comment);
           return false;
         },
+        paste: (event) => {
+          const files = event.clipboardData ? [...event.clipboardData.files] : [];
+          // A copied table cell or paragraph often carries a picture of itself along; the text is what is meant then.
+          if (!files.length || event.clipboardData.getData('text/plain')) return false;
+          if (!this.hooks.onFiles(files)) return false;
+          event.preventDefault();
+          return true;
+        },
+        drop: (event, view) => {
+          const files = event.dataTransfer ? [...event.dataTransfer.files] : [];
+          if (!files.length || view.state.readOnly) return false;
+          const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
+          if (at != null) view.dispatch({ selection: { anchor: at } });
+          if (!this.hooks.onFiles(files)) return false;
+          event.preventDefault();
+          event.stopPropagation(); // the page would upload it once more
+          return true;
+        },
       }),
     ];
   }
 
   /** Show a file. Each file keeps its own undo history and scroll position while the project stays open. */
   open(path, text, readOnly = false) {
-    if (this.path) this.states.set(this.path, this.view.state);
+    if (this.path) {
+      this.states.set(this.path, this.view.state);
+      this.scrolls.set(this.path, this.view.scrollSnapshot());
+    }
     this.path = null;
     let state = this.states.get(path);
-    if (!state || state.doc.toString() !== text) state = EditorState.create({ doc: text, extensions: this._extensions(path, readOnly) });
+    const known = state && state.doc.toString() === text;
+    if (!known) state = EditorState.create({ doc: text, extensions: this._extensions(path, readOnly) });
     this.view.setState(state);
     this.path = path;
-    this.view.dispatch({ effects: this.wrap.reconfigure(this.wrapEnabled ? EditorView.lineWrapping : []) });
+    // The options may have changed since this file was last on screen.
+    const effects = Object.entries(this.compartments).map(([name, compartment]) => compartment.reconfigure(this._option(name, path)));
+    if (known && this.scrolls.has(path)) effects.push(this.scrolls.get(path));
+    this.view.dispatch({ effects });
   }
 
   close(path) {
     this.states.delete(path);
+    this.scrolls.delete(path);
     if (this.path === path) {
       this.path = null;
       this.view.setState(EditorState.create({ doc: '' }));
@@ -357,8 +416,15 @@ export class Editor {
   }
 
   rename(from, to) {
-    this.states.delete(from);
-    if (this.path === from) this.path = to;
+    const same = extensionOf(from) === extensionOf(to); // otherwise it is highlighted by other rules and needs a fresh state
+    if (this.path === from) {
+      if (same) this.path = to;
+      else { this.path = null; this.view.setState(EditorState.create({ doc: '' })); }
+    }
+    for (const kept of [this.states, this.scrolls]) {
+      if (same && kept.has(from)) kept.set(to, kept.get(from));
+      kept.delete(from);
+    }
   }
 
   /** Apply text that arrived from GitHub without disturbing the cursor or the undo history. */
@@ -371,9 +437,82 @@ export class Editor {
     }
   }
 
-  setWrap(enabled) {
-    this.wrapEnabled = enabled;
-    if (this.path) this.view.dispatch({ effects: this.wrap.reconfigure(enabled ? EditorView.lineWrapping : []) });
+  /** @param {keyof typeof DEFAULTS} name  switches one of the options for the open file and every other */
+  setOption(name, value) {
+    if (this.options[name] === value) return;
+    this.options[name] = value;
+    if (this.path) this.view.dispatch({ effects: this.compartments[name].reconfigure(this._option(name, this.path)) });
+  }
+
+  /** 'default', 'vim' or 'emacs'. The latter two are a download of their own. */
+  async setKeys(mode) {
+    this.keysWanted = mode;
+    if (mode !== 'vim' && mode !== 'emacs') { this.setOption('keys', null); return; }
+    const keys = await import('../lib/keymaps.mjs');
+    if (this.keysWanted === mode) this.setOption('keys', mode === 'vim' ? keys.vim({ status: true }) : keys.emacs());
+  }
+
+  // ---- commands for the tool bar and the menus
+
+  _run(command) {
+    if (!this.path) return false;
+    const done = command(this.view);
+    this.view.focus();
+    return done;
+  }
+  undo() { return this._run(undo); }
+  redo() { return this._run(redo); }
+  get canUndo() { return !!this.path && undoDepth(this.view.state) > 0; }
+  get canRedo() { return !!this.path && redoDepth(this.view.state) > 0; }
+  surround(before, after) { return this._run(surround(before, after)); }
+  changeCase(upper) { return this._run(changeCase(upper)); }
+  toggleComment() { return this._run(toggleComment); }
+  foldAll() { return this._run(foldAll); }
+  unfoldAll() { return this._run(unfoldAll); }
+  find() { if (this.path) openSearchPanel(this.view); }
+  setHeading(name) { return this._run(setHeading(name)); }
+  heading() { return this.path ? headingAt(this.view.state) : null; }
+  toggleList(kind) { return this._run(toggleList(kind)); }
+  listKind() { const list = this.path ? listAt(this.view.state, this.view.state.selection.main.head) : null; return list ? list.name : null; }
+  insert(text, options) { return !!this.path && insertText(this.view, text, options); }
+  insertMath(command) { return !!this.path && insertMath(this.view, command); }
+
+  /**
+   * The {…} of a \cite or \ref the cursor is in, so that a key can be added to it.
+   * @param {RegExp} command  matches the command's name
+   * @returns {{from: number, to: number, keys: string[]}|null}
+   */
+  argumentAt(command) {
+    if (!this.path) return null;
+    const { state } = this.view;
+    const { head } = state.selection.main;
+    const line = state.doc.lineAt(head);
+    for (const match of line.text.matchAll(/\\([A-Za-z]+)\*?(?:\[[^\]]*\])*\{([^{}]*)\}/g)) {
+      const from = line.from + match.index;
+      const to = from + match[0].length;
+      if (from < head && head < to && command.test(match[1])) return { from: to - 1 - match[2].length, to: to - 1, keys: match[2].split(',').map((key) => key.trim()).filter(Boolean) };
+    }
+    return null;
+  }
+
+  replaceRange(from, to, insert) {
+    if (!this.path || this.view.state.readOnly) return;
+    this.view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, scrollIntoView: true, userEvent: 'input' });
+    this.view.focus();
+  }
+
+  /** Changes elsewhere in the file, as one step to undo. The cursor and what is on screen stay where they are. */
+  patch(changes) {
+    if (this.path && !this.view.state.readOnly) this.view.dispatch({ changes, userEvent: 'input' });
+  }
+
+  /** Select a passage and bring it into view, as after a click in the search results. */
+  select(from, to, { focus = true } = {}) {
+    const { length } = this.view.state.doc;
+    const anchor = Math.min(from, length);
+    this.view.dispatch({ selection: { anchor, head: Math.min(to, length) }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
+    this._flash(anchor);
+    if (focus) this.view.focus();
   }
 
   gotoLine(lineNumber) {
@@ -466,6 +605,8 @@ export class Editor {
   }
 
   focus() { this.view.focus(); }
+  /** The letters have changed their size: positions have to be worked out again. */
+  measure() { this.view.requestMeasure(); }
 
   // ---- comments and co-authors' cursors (only ever about the file that is open)
 

@@ -5,6 +5,7 @@ import { loadTexCache, saveTexCache } from './store.js';
 import { extensionOf, readSetting, writeSetting } from './util.js';
 
 const BASE = new URL('../vendor/busytex', import.meta.url).href;
+const WORKER_EXTRA = new URL('./texworker.js', import.meta.url).href;
 
 /** Public TeX Live file server run by the TeXlyre project. Only requested file names are sent to it. */
 export const REMOTE_ENDPOINT = 'https://texlive2026.texlyre.org';
@@ -88,6 +89,38 @@ export class Compiler {
     this.restoredAny = false;   // whether there was anything to give it
     this.savedFor = null;       // the engine and set of packages whose remote files were last written to the browser
     this.retriedFor = null;     // see _compile: a remembered "not there" is doubted once per set of packages
+    this.extended = null;       // the runner whose worker has texworker.js in it
+    this._abort = null;         // rejects the compile that is running
+  }
+
+  /** Lets the engine carry on after an error when asked to. Without it (an old copy in a cache, say) every error stops the compile. */
+  async _extend(runner) {
+    try {
+      await within(new Promise((resolve, reject) => {
+        runner.worker.onmessage = ({ data }) => {
+          if (data.shell_handler_script_loaded) resolve();
+          else if (data.exception) reject(new Error(data.exception));
+        };
+        runner.worker.postMessage({ load_shell_handler_script: WORKER_EXTRA });
+      }), 15000);
+      this.extended = runner;
+    } catch (error) { console.warn('compiler:', error); }
+  }
+
+  /** Give up the compile that is running. The engine cannot be interrupted, only thrown away; the next compile starts a new one. */
+  stop() {
+    if (this._abort) this._abort(Object.assign(new Error('stopped'), { stopped: true }));
+  }
+
+  /** Forget everything fetched and start the engine afresh: for when a package or the engine itself seems to be in a bad state. */
+  async reset() {
+    await this.queue;
+    if (this.runner) this.runner.terminate();
+    this.runner = null;
+    this.restoredInto = null;
+    this.savedFor = null;
+    this.retriedFor = null;
+    await saveTexCache(null);
   }
 
   async _ensureRunner(level) {
@@ -104,6 +137,7 @@ export class Compiler {
       onDownloadProgress: (progress) => this.onStage({ stage: 'engine', percent: progress.percent }),
     });
     await runner.initialize(true);
+    await this._extend(runner);
     this.runner = runner;
     this.level = level;
     writeSetting('texdesk.texLevel', level);
@@ -160,7 +194,8 @@ export class Compiler {
   }
 
   /**
-   * @param {{files: {path: string, content: string|Uint8Array}[], main: string, engine: string, useRemote: boolean}} job
+   * @param {{files: {path: string, content: string|Uint8Array}[], main: string, engine: string, useRemote: boolean,
+   *          stopOnError?: boolean, draft?: boolean}} job  `draft`: figures are left out, only their frames are drawn
    */
   compile(job) {
     const run = this.queue.then(() => this._compile(job));
@@ -169,8 +204,12 @@ export class Compiler {
     return run;
   }
 
-  async _compile({ files, main, engine, useRemote }) {
+  async _compile({ files, main, engine, useRemote, stopOnError = true, draft = false }) {
     const started = performance.now();
+    if (draft) {
+      // Put before the first line, on that same line, so that line numbers stay what they are in the editor.
+      files = files.map((file) => (file.path === main && typeof file.content === 'string' ? { ...file, content: `\\PassOptionsToPackage{draft}{graphicx}${file.content}` } : file));
+    }
     const driver = (ENGINES[engine] || ENGINES.pdflatex).driver;
     let level = 'basic';
     const named = new Set();
@@ -185,14 +224,21 @@ export class Compiler {
       if (restore) await this._restoreRemote();
       this.onStage({ stage: 'compile' });
       try {
-        result = await this.runner.compile(files, main, null, null, null, null, 'silent', driver, null, useRemote ? REMOTE_ENDPOINT : undefined);
+        if (this.extended === this.runner) this.runner.worker.postMessage({ texdesk_stop_on_error: stopOnError });
+        const stopped = new Promise((_, reject) => { this._abort = reject; });
+        result = await Promise.race([this.runner.compile(files, main, null, null, null, null, 'silent', driver, null, useRemote ? REMOTE_ENDPOINT : undefined), stopped]);
       } catch (error) {
         // A crashed or timed-out worker cannot be reused.
         if (this.runner) this.runner.terminate();
         this.runner = null;
         throw error;
+      } finally {
+        this._abort = null;
       }
-      const missing = !result.success && /not found|I can't find file|Unable to load|cannot find/i.test(rawLogOf(result));
+      // When TeX goes on after errors, a missing font or definition file no longer makes the compile fail; it only spoils the result.
+      const missing = result.success
+        ? /not loadable: Metric|\.(?:sty|cls|def|fd|cfg|clo|tfm)' not found/.test(rawLogOf(result))
+        : /not found|I can't find file|Unable to load|cannot find/i.test(rawLogOf(result));
       if (missing && rank(this.level) < LEVELS.length - 1) {
         level = LEVELS[rank(this.level) + 1];
         continue;
@@ -280,9 +326,11 @@ export function parseLog(result, main) {
       if (line.startsWith('! ')) {
         let message = line.slice(2).trim();
         let lineNumber = null;
+        let last = i;
         for (let j = i + 1; j < Math.min(lines.length, i + 14); j++) {
           const at = /^l\.(\d+)\s?(.*)$/.exec(lines[j]);
           if (at) {
+            last = Math.min(j + 1, lines.length - 1); // the line after it shows what TeX had not read yet
             lineNumber = Number(at[1]);
             const context = at[2].trim();
             if (/Undefined control sequence/.test(message) && context) {
@@ -294,7 +342,7 @@ export function parseLog(result, main) {
           if (lines[j].startsWith('! ')) break;
         }
         if (!/^Emergency stop|^==> Fatal error/.test(message)) {
-          issues.push({ severity: 'error', message: message.replace(/^LaTeX Error:\s*/, ''), file: currentFile(), line: lineNumber });
+          issues.push({ severity: 'error', message: message.replace(/^LaTeX Error:\s*/, ''), file: currentFile(), line: lineNumber, context: lines.slice(i, last + 1).join('\n').trimEnd() });
         }
       } else {
         const warning = /^(?:LaTeX|Package|Class|pdfTeX)(?: ([^\s]+))? [Ww]arning:? (.*)$/.exec(line);
@@ -328,8 +376,10 @@ export function parseLog(result, main) {
     }
   }
 
+  // After TeX itself has given up, BibTeX only complains about the half-written file it was left with.
+  const stoppedEarly = !result.success && issues.some((issue) => issue.severity === 'error');
   for (const entry of entries) {
-    if (!/^(bibtex|biber)/.test(entry.cmd)) continue;
+    if (stoppedEarly || !/^(bibtex|biber)/.test(entry.cmd)) continue;
     const text = [entry.log, entry.stdout, entry.stderr].filter(Boolean).join('\n');
     for (const line of text.split('\n')) {
       const warning = /^Warning--(.*)$/.exec(line);
@@ -342,5 +392,9 @@ export function parseLog(result, main) {
     issues.unshift({ severity: 'error', message: 'Compilation failed. See the raw log below.', file: null, line: null });
   }
   const order = { error: 0, warning: 1, info: 2 };
-  return issues.sort((a, b) => order[a.severity] - order[b.severity]);
+  const seen = new Set(); // BibTeX says everything twice: on the screen and in its log
+  return issues.filter((issue) => {
+    const key = [issue.severity, issue.message, issue.file, issue.line].join('\n');
+    return !seen.has(key) && seen.add(key);
+  }).sort((a, b) => order[a.severity] - order[b.severity]);
 }

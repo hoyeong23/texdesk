@@ -51,6 +51,18 @@ export const EDITOR_THEMES = [
   ['vibrant-ink', 'Vibrant Ink', 'dark'],
 ];
 
+/** Editor typefaces: [id, name, font stack]. They come from the reader's own computer; the stack ends in the default for those who lack one. */
+export const EDITOR_FONTS = [
+  ['default', null, null],
+  ['consolas', 'Consolas', 'Consolas'],
+  ['cascadia', 'Cascadia Code', '"Cascadia Code", "Cascadia Mono"'],
+  ['d2coding', 'D2Coding', 'D2Coding, "D2 coding"'],
+  ['menlo', 'Menlo / Monaco', 'Menlo, Monaco'],
+  ['fira', 'Fira Code', '"Fira Code"'],
+  ['source', 'Source Code Pro', '"Source Code Pro"'],
+  ['courier', 'Courier New', '"Courier New"'],
+];
+
 export function applyTheme() {
   const root = document.documentElement;
   const choice = readSetting('texdesk.theme', 'auto');
@@ -65,6 +77,9 @@ export function applyTheme() {
     delete root.dataset.editorTone;
   }
   root.style.setProperty('--editor-font-size', `${readSetting('texdesk.fontSize', 14)}px`);
+  const font = EDITOR_FONTS.find(([id]) => id === readSetting('texdesk.editorFont', 'default'));
+  if (font && font[2]) root.style.setProperty('--editor-font', `${font[2]}, var(--mono)`); else root.style.removeProperty('--editor-font');
+  root.style.setProperty('--editor-line-height', String(Number(readSetting('texdesk.lineHeight', 1.6)) || 1.6));
 }
 
 media.addEventListener('change', applyTheme);

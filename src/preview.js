@@ -1,7 +1,7 @@
 // Hover previews in the editor: maths rendered with KaTeX, tables laid out as HTML, figures shown as pictures.
 // Nothing here runs TeX; the previews are quick approximations and say so when a command is not understood.
 
-import { hoverTooltip } from '../lib/vendor.js';
+import { StateField, hoverTooltip, showTooltip } from '../lib/vendor.js';
 import * as pdfjs from '../lib/pdf.min.mjs';
 import { t } from './i18n.js';
 import { el, extensionOf, readSetting } from './util.js';
@@ -156,6 +156,7 @@ export function regionAt(regions, pos) {
 // ---------------------------------------------------------------- KaTeX, loaded on first use
 
 let katexLoading = null;
+let katexLoaded = null; // the same thing once it is there, for drawing without waiting
 
 function loadKatex() {
   katexLoading = katexLoading || Promise.all([
@@ -166,7 +167,7 @@ function loadKatex() {
       link.onerror = resolve;
       document.head.append(link);
     }),
-  ]).then(([module]) => module.default, (error) => { katexLoading = null; throw error; });
+  ]).then(([module]) => { katexLoaded = module.default; return katexLoaded; }, (error) => { katexLoading = null; throw error; });
   return katexLoading;
 }
 
@@ -618,7 +619,7 @@ export function graphicFolders(text) {
   return m ? [...m[1].matchAll(/\{([^{}]*)\}/g)].map((entry) => entry[1].trim()) : [];
 }
 
-async function pictureOf(file) {
+export async function pictureOf(file) {
   const key = `${file.path}\n${file.sha || (file.bytes ? file.bytes.length : 0)}`;
   const cached = pictureCache.get(key);
   if (cached) return cached;
@@ -680,6 +681,63 @@ function macrosOf(sources) {
 
 const note = (text) => el('div', { class: 'tp-note' }, text);
 
+/** scanRegions() of an editor document, worked out once per version of it. */
+export function regionsOf(doc) {
+  let regions = regionCache.get(doc);
+  if (!regions) {
+    regions = scanRegions(doc.toString());
+    regionCache.set(doc, regions);
+  }
+  return regions;
+}
+
+/**
+ * Draws a formula or a table into `target`: at once when KaTeX is loaded, otherwise the source stands there until it is.
+ * @param {{type: 'math'|'table', display?: boolean, env?: string}} region
+ * @param {{path: string, text: string}[]} sources  where the \newcommand definitions are
+ * @param {(late: boolean) => void} done
+ */
+export function drawRegion(target, source, region, sources, done = () => {}) {
+  const draw = (katex) => {
+    while (target.firstChild) target.firstChild.remove();
+    const shared = { katex, macros: macrosOf(sources), problems: new Set() };
+    if (region.type === 'table') { target.append(renderTable(source, region.env, shared)); return; }
+    const { body, display } = prepareMath(source, region);
+    renderMathInto(target, katex, body || '\\square', display, shared.macros);
+  };
+  if (katexLoaded) { draw(katexLoaded); done(false); return; }
+  target.textContent = source;
+  loadKatex().then((katex) => { draw(katex); done(true); }, () => {});
+}
+
+/** The formula the cursor is in, drawn above it and redrawn while it is typed. */
+export function cursorPreview(getContext) {
+  const find = (state) => {
+    const range = state.selection.main;
+    if (!range.empty) return null;
+    return regionsOf(state.doc).find((region) => region.type === 'math' && region.from < range.head && range.head < region.to) || null;
+  };
+  const field = StateField.define({
+    create: () => null, // nothing until the cursor is put somewhere: a file that is merely opened shows no box
+    update: (value, transaction) => (transaction.docChanged || transaction.selection ? find(transaction.state) : value),
+    provide: (own) => showTooltip.from(own, (region) => region && { pos: region.from, above: true, create }),
+  });
+  function create(view) {
+    const holder = el('div', { class: 'tp-formula' });
+    let shown = null;
+    const draw = (state) => {
+      const region = state.field(field, false);
+      const source = region ? state.sliceDoc(region.from, region.to) : null;
+      if (!region || source === shown) return;
+      shown = source;
+      drawRegion(holder, source, region, getContext().sources);
+    };
+    draw(view.state);
+    return { dom: el('div', { class: 'tex-preview tex-preview-math tex-preview-cursor' }, holder), update: (update) => { if (update.docChanged || update.selectionSet) draw(update.state); } };
+  }
+  return field;
+}
+
 /**
  * The CodeMirror extension.
  * @param {() => {sources: {path: string, text: string}[], folders: string[], getFile: (path: string) => object|null}} getContext
@@ -689,13 +747,10 @@ export function hoverPreview(getContext) {
   return hoverTooltip(async (view, pos) => {
     if (!readSetting('texdesk.hoverPreview', true)) return null;
     const doc = view.state.doc;
-    let regions = regionCache.get(doc);
-    if (!regions) {
-      regions = scanRegions(doc.toString());
-      regionCache.set(doc, regions);
-    }
-    const region = regionAt(regions, pos);
+    const region = regionAt(regionsOf(doc), pos);
     if (!region) return null;
+    const head = view.state.selection.main.head;
+    if (region.type === 'math' && view.hasFocus && region.from < head && head < region.to && readSetting('texdesk.mathPreview', true)) return null; // already shown by cursorPreview
     const source = doc.sliceString(region.from, region.to);
     const context = getContext();
     const box = el('div', { class: `tex-preview tex-preview-${region.type}` });

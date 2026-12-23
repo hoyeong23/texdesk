@@ -1,10 +1,10 @@
 // The AI tab of the preview pane: a conversation with Claude about the open file, and its edits to review.
 
-import { diffIndices } from '../lib/vendor.js';
 import {
   Conversation, DEFAULT_MODEL, MODELS, ask, forgetKey, keyIsRemembered, keyProblem, locate, modelById, replacementFor,
   storeKey, storedKey, testKey,
 } from './ai.js';
+import { diffView } from './diff.js';
 import { t } from './i18n.js';
 import { confirmDialog, popupMenu, toast } from './ui.js';
 import { ICONS, clear, el, icon, readSetting, writeSetting } from './util.js';
@@ -38,26 +38,6 @@ function renderText(host, text) {
       host.append(el('p', {}, lines.flatMap((line, index) => (index ? [el('br'), ...inline(line)] : inline(line)))));
     }
   }
-}
-
-const pieces = (text) => text.match(/\s+|\\[A-Za-z@]+|[A-Za-z0-9]+|[가-힣]+|[^\s]/gu) || [];
-
-/** Before and after in one block: removed words struck through, added words marked. */
-function diffView(before, after) {
-  const a = pieces(before);
-  const b = pieces(after);
-  const view = el('pre', { class: 'ai-diff' });
-  let at = 0;
-  for (const hunk of diffIndices(a, b)) {
-    const [start, removed] = hunk.buffer1;
-    const [insertAt, added] = hunk.buffer2;
-    if (start > at) view.append(a.slice(at, start).join(''));
-    if (removed) view.append(el('del', {}, a.slice(start, start + removed).join('')));
-    if (added) view.append(el('ins', {}, b.slice(insertAt, insertAt + added).join('')));
-    at = start + removed;
-  }
-  if (at < a.length) view.append(a.slice(at).join(''));
-  return view;
 }
 
 const number = (value) => Math.round(value).toLocaleString();
@@ -466,6 +446,13 @@ export function createAiPanel(host, hooks) {
     refresh,
     focus() { if (setup.hidden) input.focus(); else { const field = setup.querySelector('input[type=password]'); if (field) field.focus(); } },
     get busy() { return busy; },
+    /** Put a question in the box, with the compiler's messages ticked, for the person to look over and send. */
+    prepare(text) {
+      input.value = text;
+      refresh();
+      if (!issuesRow.hidden) issuesBox.checked = true;
+      this.focus();
+    },
     destroy() { stop(); clear(host); },
   };
 }

@@ -70,6 +70,21 @@ export class PdfView {
     document.addEventListener('keyup', () => { if (!this._pointerDown) this._settleSelection(); }, { signal });
     document.addEventListener('selectionchange', () => this._onSelectionChange(), { signal });
     container.addEventListener('scroll', () => this._reportPage(), { passive: true, signal });
+    // Ctrl+wheel, which is also what a pinch on a touchpad arrives as. The place under the pointer stays where it is.
+    this._wheelTarget = null;
+    this._wheelFrame = 0;
+    container.addEventListener('wheel', (event) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault(); // or the browser would zoom the whole page
+      if (!this.doc) return;
+      const step = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+      this._wheelTarget = Math.min(400, Math.max(25, (this._wheelTarget || this.percent) * Math.exp(-Math.max(-60, Math.min(60, step)) * 0.004)));
+      const box = container.getBoundingClientRect();
+      const at = { x: event.clientX - box.left, y: event.clientY - box.top };
+      if (!this._wheelFrame) this._wheelFrame = requestAnimationFrame(() => { this._wheelFrame = 0; this.setZoom(this._wheelTarget, at); });
+      clearTimeout(this._wheelTimer);
+      this._wheelTimer = setTimeout(() => { this._wheelTarget = null; }, 250);
+    }, { passive: false, signal });
   }
 
   // ---- which page is being read
@@ -112,8 +127,54 @@ export class PdfView {
     this._reportPage();
   }
 
+  /**
+   * Scroll to a place on a page and light it up for a moment (from the source to the PDF).
+   * @param {number} number
+   * @param {{left: number, right: number, top: number, bottom: number}[]} rects  in PDF points from the page's top left corner
+   */
+  highlight(number, rects) {
+    const page = this.pages[number - 1];
+    if (!page || !rects.length) return;
+    for (const old of this.pagesEl.querySelectorAll('.pdf-flash')) old.remove();
+    const marks = rects.map((rect) => el('div', {
+      class: 'pdf-flash',
+      style: {
+        left: `${rect.left * this.scale - 3}px`, top: `${rect.top * this.scale - 2}px`,
+        width: `${(rect.right - rect.left) * this.scale + 6}px`, height: `${(rect.bottom - rect.top) * this.scale + 4}px`,
+      },
+    }));
+    page.node.append(...marks);
+    setTimeout(() => { for (const mark of marks) mark.remove(); }, 2200);
+    const top = page.node.offsetTop + Math.min(...rects.map((rect) => rect.top)) * this.scale - this.container.clientHeight * 0.35;
+    const left = page.node.offsetLeft + Math.min(...rects.map((rect) => rect.left)) * this.scale - 24;
+    const near = Math.abs(top - this.container.scrollTop) < this.container.clientHeight * 3;
+    this.container.scrollTo({ top: Math.max(0, top), left: Math.max(0, Math.min(left, this.container.scrollWidth)), behavior: near ? 'smooth' : 'auto' });
+  }
+
+  /** The spot in the middle of the pane, as `onPick` would report it; null when no page is there. */
+  placeInView() {
+    if (!this.pages.length) return null;
+    const y = this.container.scrollTop + this.container.clientHeight * 0.4;
+    const page = this.pages.find((candidate) => candidate.node.offsetTop + candidate.node.offsetHeight > y) || this.pages[this.pages.length - 1];
+    const x = this.container.scrollLeft + this.container.clientWidth / 2 - page.node.offsetLeft;
+    return { page: page.number, x: Math.max(0, x / this.scale), y: Math.max(0, (y - page.node.offsetTop) / this.scale), word: '' };
+  }
+
+  /** One page as a picture that fits a box of the given size (CSS pixels), for showing it on its own. */
+  async pageCanvas(number, width, height) {
+    const page = await this.doc.getPage(number);
+    const unit = page.getViewport({ scale: 1 });
+    const scale = Math.min(width / unit.width, height / unit.height);
+    const ratio = Math.min(window.devicePixelRatio || 1, 3);
+    const viewport = page.getViewport({ scale: scale * ratio });
+    const canvas = el('canvas', { width: Math.floor(viewport.width), height: Math.floor(viewport.height), style: { width: `${Math.floor(unit.width * scale)}px`, height: `${Math.floor(unit.height * scale)}px` } });
+    await page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport }).promise;
+    return canvas;
+  }
+
   destroy() {
     this._listeners.abort();
+    cancelAnimationFrame(this._wheelFrame);
     this.observer.disconnect();
     this.resizeObserver.disconnect();
     clearTimeout(this._layoutTimer);
@@ -228,11 +289,11 @@ export class PdfView {
   }
 
   /** A fixed size; the page no longer follows the width or height of the pane. */
-  setZoom(percent) {
+  setZoom(percent, at = null) {
     this.fit = null;
     this.percent = Math.min(400, Math.max(25, percent));
     this.onZoom(this.percent, null);
-    if (this.doc) this._layout(this._anchor());
+    if (this.doc) this._layout(this._anchor(at));
   }
 
   /** 'width': a page is as wide as the pane. 'height': a whole page fits in the pane. Both follow the pane as it is resized. */
@@ -245,13 +306,18 @@ export class PdfView {
   zoomIn() { this.setZoom(ZOOM_STEPS.find((step) => step > this.percent + 0.5) || 400); }
   zoomOut() { this.setZoom([...ZOOM_STEPS].reverse().find((step) => step < this.percent - 0.5) || 25); }
 
-  /** Where the reader is: page index plus the fraction of that page above the top edge. */
-  _anchor() {
-    const top = this.container.scrollTop;
+  /**
+   * Where the reader is: page index plus the fraction of that page above the top edge.
+   * With `at`, a point of the pane, it is that point which will be back in its place after the new layout.
+   */
+  _anchor(at = null) {
+    const top = this.container.scrollTop + (at ? at.y : 0);
     for (let i = 0; i < this.pages.length; i++) {
       const node = this.pages[i].node;
       if (node.offsetTop + node.offsetHeight > top) {
-        return { index: i, fraction: Math.max(0, (top - node.offsetTop) / Math.max(1, node.offsetHeight)) };
+        const anchor = { index: i, fraction: Math.max(0, (top - node.offsetTop) / Math.max(1, node.offsetHeight)) };
+        if (at) { anchor.at = at; anchor.across = (this.container.scrollLeft + at.x - node.offsetLeft) / Math.max(1, node.offsetWidth); }
+        return anchor;
       }
     }
     return { index: 0, fraction: 0 };
@@ -291,6 +357,7 @@ export class PdfView {
     }
     this.textLayers.clear();
     this._previousRange = null;
+    const previous = this.pages;
     const pages = [];
     const fragment = document.createDocumentFragment();
     for (let number = 1; number <= doc.numPages; number++) {
@@ -298,6 +365,11 @@ export class PdfView {
       const node = el('div', { class: 'pdf-page', style: { width: `${Math.floor(unit.width * scale)}px`, height: `${Math.floor(unit.height * scale)}px` } });
       node.dataset.page = number;
       node.style.setProperty('--scale-factor', String(scale)); // the text layer sizes itself and its fonts from this
+      // Until the new picture of a page is ready the old one stands in for it, stretched to the new size: the pane does not
+      // flash white after every compile and while zooming.
+      const old = previous[number - 1];
+      const picture = old && old.node.querySelector('canvas');
+      if (picture) node.append(picture);
       pages.push({ number, node, rendered: false, task: null, text: null });
       fragment.append(node);
     }
@@ -306,7 +378,10 @@ export class PdfView {
     this.scale = scale;
 
     const target = pages[Math.min(anchor.index, pages.length - 1)];
-    if (target) this.container.scrollTop = target.node.offsetTop + anchor.fraction * target.node.offsetHeight;
+    if (target) {
+      this.container.scrollTop = target.node.offsetTop + anchor.fraction * target.node.offsetHeight - (anchor.at ? anchor.at.y : 0);
+      if (anchor.at) this.container.scrollLeft = target.node.offsetLeft + anchor.across * target.node.offsetWidth - anchor.at.x;
+    }
     for (const page of pages) this.observer.observe(page.node);
     this._wanted = null;
     this._reportPage();
@@ -336,7 +411,8 @@ export class PdfView {
       await page.task.promise;
       page.task = null;
       if (generation !== this.generation) return;
-      clear(page.node).append(canvas);
+      for (const old of page.node.querySelectorAll('canvas, .textLayer')) old.remove();
+      page.node.prepend(canvas); // under a highlight that may be showing
       this._renderText(page, pdfPage, generation);
     } catch (error) {
       if (error && error.name !== 'RenderingCancelledException') page.rendered = false;

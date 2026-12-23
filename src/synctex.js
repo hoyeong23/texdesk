@@ -1,5 +1,5 @@
-// From a point in the PDF back to a line of the source ("inverse search"), using the SyncTeX data TeX writes
-// alongside the PDF. Only what that needs is kept: per page, the horizontal boxes and the points inside them.
+// From a point in the PDF back to a line of the source ("inverse search"), and from a line to its place in the PDF
+// ("forward search"), using the SyncTeX data TeX writes alongside the PDF. Only what that needs is kept: per page, the horizontal boxes and the points inside them.
 
 const SP_PER_BP = 65781.76; // TeX's scaled points in one PDF point
 
@@ -123,6 +123,51 @@ export function sourceAt(data, pageNumber, x, y) {
   }
   const input = data.inputs.get(tag);
   return input && line > 0 ? { input, line } : null;
+}
+
+/**
+ * Where in the PDF a line of the source came out. A line that printed nothing itself (a comment, \begin{...}) is
+ * answered with the next one that did.
+ * @param {{inputs: Map<number, string>, pages: Map<number, {boxes: object[]}>}} data
+ * @param {number[]} tags  the numbers under which the file occurs in `data.inputs`
+ * @param {number} line
+ * @returns {{page: number, rects: {left: number, right: number, top: number, bottom: number}[]}|null}
+ */
+export function placeOf(data, tags, line) {
+  const wanted = new Set(tags);
+  let target = null; // the line to look for: this one, else the nearest after it, else the nearest before it
+  const consider = (candidate) => {
+    if (candidate <= 0) return;
+    if (target == null || candidate === line) { target = candidate; return; }
+    if (target === line) return;
+    if (candidate > line ? target < line || candidate < target : target < line && candidate > target) target = candidate;
+  };
+  for (const page of data.pages.values()) {
+    for (const box of page.boxes) for (const point of box.points) if (wanted.has(point.tag)) consider(point.line);
+  }
+  if (target == null) return null;
+
+  let best = null;
+  for (const [number, page] of data.pages) {
+    const rects = [];
+    for (const box of page.boxes) {
+      const points = box.points.filter((point) => wanted.has(point.tag) && point.line === target);
+      if (!points.length || box.bottom - box.top > 400) continue;
+      // Part of a printed line, when the rest of it came from other source lines.
+      const whole = points.length === box.points.length;
+      const index = box.points.indexOf(points[points.length - 1]);
+      const next = box.points.slice(index + 1).find((point) => point.line !== target);
+      rects.push({
+        left: whole ? box.left : Math.max(box.left, Math.min(...points.map((point) => point.x))),
+        right: whole || !next ? box.right : Math.max(next.x, ...points.map((point) => point.x)),
+        top: box.top, bottom: Math.max(box.bottom, box.top + 6), weight: points.length,
+      });
+    }
+    // Page headers are stamped with whatever line TeX had reached: the page where most of the line is, wins.
+    const weight = rects.reduce((sum, rect) => sum + rect.weight, 0);
+    if (rects.length && (!best || weight > best.weight)) best = { page: number, rects, weight };
+  }
+  return best && { page: best.page, rects: best.rects.filter((rect) => rect.right > rect.left) };
 }
 
 /** The project file a SyncTeX input name refers to (TeX records it with the engine's own folder in front). */

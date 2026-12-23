@@ -5,6 +5,7 @@ import {
   Remote, createProject, currentUser, deleteProject, isConfigured, listProjects, removeMember, renameProject,
   signIn, signOut, signUp, signupInfo,
 } from './backend.js';
+import { copyProject } from './copyproject.js';
 import { t } from './i18n.js';
 import { Project, starterFiles } from './project.js';
 import { clearLastPdfs } from './store.js';
@@ -230,7 +231,24 @@ function openProjectMenu(button, project) {
   const act = (work) => async () => {
     try { if (await work() !== false) render(); } catch (error) { toast(describeError(error), { type: 'error' }); }
   };
+  const copy = {
+    label: t('copyProject'), icon: ICONS.copy,
+    run: async () => {
+      const name = await promptDialog({
+        title: t('copyProject'), label: t('projectName'), value: t('copyProjectName', { name: project.name }).slice(0, 120), confirmLabel: t('copyProject'),
+        validate: (value) => (value.trim() && value.trim().length <= 120 ? null : t('invalidName')),
+      });
+      if (name == null) return;
+      const done = toast(t('copyingProject'), { timeout: 0 });
+      try {
+        await copyProject(project.id, name.trim());
+        toast(t('projectCopied'), { type: 'success' });
+        if (/^#?\/?$/.test(location.hash)) render(); // unless they have gone somewhere else meanwhile
+      } catch (error) { toast(describeError(error), { type: 'error' }); } finally { done(); }
+    },
+  };
   const items = project.role === 'owner' ? [
+    copy,
     {
       label: t('rename'), icon: ICONS.edit,
       run: act(async () => {
@@ -249,6 +267,7 @@ function openProjectMenu(button, project) {
       }),
     },
   ] : [
+    copy,
     {
       label: t('leaveProject'), icon: ICONS.trash, danger: true,
       run: act(async () => {
