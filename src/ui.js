@@ -37,6 +37,7 @@ export function modal({ title, body, actions = [], wide = false, size = '', onCl
     if (previousFocus && previousFocus.focus) previousFocus.focus();
   };
   const onKey = (event) => {
+    if (backdrop.nextElementSibling) return; // another dialog is open on top of this one
     if (event.key === 'Escape') { event.stopPropagation(); close(); }
   };
   const footer = actions.length

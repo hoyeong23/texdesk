@@ -605,8 +605,20 @@ export class Editor {
   }
 
   focus() { this.view.focus(); }
-  /** The letters have changed their size: positions have to be worked out again. */
-  measure() { this.view.requestMeasure(); }
+  /**
+   * The letters may have changed their widths. The cursor and the selection are drawn over the text, and CodeMirror looks for their
+   * places again only after a transaction; one that sets the selection to what it is does that. Not while Hangul is being composed,
+   * which it would interrupt: a font that comes in pieces fetches another just when a new syllable is typed.
+   */
+  measure() {
+    if (this.view.composing || this.view.compositionStarted) {
+      if (!this._measureLater) this.view.contentDOM.addEventListener('compositionend', () => setTimeout(() => { this._measureLater = false; this.measure(); }, 60), { once: true });
+      this._measureLater = true;
+      return;
+    }
+    this.view.dispatch({ selection: this.view.state.selection });
+    this.view.requestMeasure();
+  }
 
   // ---- comments and co-authors' cursors (only ever about the file that is open)
 

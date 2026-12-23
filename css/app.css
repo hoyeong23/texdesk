@@ -2,7 +2,10 @@
 
 :root {
   --sans: "Pretendard", "Segoe UI", system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
-  --mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, "D2Coding", monospace;
+  --mono-latin: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, Menlo;
+  /* The names after D2Coding are for Hangul: the browser's own fixed-width choice on Windows is a font of dots from the nineties. */
+  --mono: var(--mono-latin), "D2Coding", "NanumGothicCoding", "Malgun Gothic", "Apple SD Gothic Neo", monospace;
+  --serif: "Source Serif 4", "Noto Serif", "Noto Serif KR", Cambria, Georgia, "Nanum Myeongjo", Batang, serif;
   --editor-font-size: 14px;
   --radius: 8px;
 
@@ -1276,6 +1279,26 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid var(--border-st
 .picker-note { font-size: 12.5px; color: var(--fg-muted); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .picker-key { font-family: var(--mono); font-size: 11.5px; color: var(--fg-faint); overflow-wrap: anywhere; }
 .picker-list .hint { padding: 10px; }
+.font-button { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; cursor: pointer; }
+.font-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.font-button > svg { flex: none; color: var(--fg-muted); }
+.font-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.font-list { height: min(330px, 42vh); }
+.font-row { align-items: center; height: 38px; padding: 0 8px; font-size: 14px; }
+.font-row:hover, .font-row:focus-visible { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.font-row.chosen { background: var(--accent-soft); }
+.font-check { flex: none; display: grid; width: 15px; color: var(--accent); visibility: hidden; }
+.chosen .font-check { visibility: visible; }
+.font-name { min-width: 0; font-size: 15.5px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.font-row .chip { flex: none; }
+.font-download { flex: none; display: grid; color: var(--fg-faint); }
+.font-example { flex: none; margin-left: auto; padding-left: 8px; font-size: 14.5px; line-height: 1.3; color: var(--fg-muted); white-space: nowrap; }
+.missing { opacity: 0.55; }
+.font-note { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.font-note .btn { flex: none; }
+.font-sample { flex: none; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--editor-bg); font-family: var(--editor-font, var(--mono)); font-size: var(--editor-font-size); line-height: var(--editor-line-height, 1.6); overflow-wrap: anywhere; }
+.font-sample.visual { font-family: var(--visual-font, var(--serif)); font-size: calc(var(--editor-font-size) * 1.1); }
+@media (max-width: 560px) { .font-example { display: none; } }
 .figure-head { display: flex; gap: 8px; }
 .figure-head .btn { flex: none; height: 34px; }
 .figure-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; max-height: 250px; overflow: auto; padding: 2px; }
@@ -1308,7 +1331,7 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid var(--border-st
 /* ---------------------------------------------------------------- visual view of the source */
 
 .tex-preview-cursor { padding: 6px 12px; pointer-events: none; }
-.cm-visual .cm-scroller { font-family: "Source Serif 4", "Noto Serif", "Noto Serif KR", Cambria, Georgia, "Nanum Myeongjo", Batang, serif; font-size: 1.1em; }
+.cm-visual .cm-scroller { font-family: var(--visual-font, var(--serif)); font-size: 1.1em; }
 .cm-visual .cm-gutters { font-family: var(--mono); font-size: 0.85em; }
 .cm-visual .cm-content { max-width: 860px; }
 .cm-content.cm-lineWrapping { min-width: 0; } /* or one wide formula or figure would make every line that wide */

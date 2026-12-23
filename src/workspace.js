@@ -10,6 +10,8 @@ import { downloadObject, inviteMember, projectInfo, removeMember, renameProject 
 import { createMenuBar, openPalette, openShortcuts } from './commands.js';
 import { copyProject } from './copyproject.js';
 import { createFileTabs } from './filetabs.js';
+import { fontLabel, openFontDialog } from './fontdialog.js';
+import { onFontsChanged } from './fonts.js';
 import { openHistoryView } from './historyview.js';
 import { getLanguage, setLanguage, t } from './i18n.js';
 import { bibEntries, labelsOf, openCitePicker, openFigureDialog, openLinkDialog, openRefPicker, pickTable, tableTemplate } from './insert.js';
@@ -22,7 +24,7 @@ import { createProjectSearch } from './projectsearch.js';
 import { loadLastPdf, saveLastPdf } from './store.js';
 import { createSymbolPalette } from './symbols.js';
 import { matchInput, parseSynctex, placeOf, sourceAt } from './synctex.js';
-import { EDITOR_FONTS, EDITOR_THEMES, applyTheme } from './theme.js';
+import { EDITOR_THEMES, applyTheme } from './theme.js';
 import { createModeSwitch, createToolbar, overflowRow } from './toolbar.js';
 import { countText, flatten } from './wordcount.js';
 import { confirmDialog, modal, popupMenu, promptDialog, toast } from './ui.js';
@@ -698,6 +700,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
 
   const onResize = () => applyLayout();
   window.addEventListener('resize', onResize);
+  const stopFontWatch = onFontsChanged(() => editor.measure());
   sideView = pref('sidebarView', 'files');
   setOutlineOpen(pref('outlineOpen', true) !== false, false);
   setLayout(layoutMode, false);
@@ -1693,6 +1696,12 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
       const [key, fallback] = EDITOR_OPTIONS[name];
       return check(t(label), pref(key, fallback) !== false, (value) => { writeSetting(`texdesk.${key}`, value); editor.setOption(name, value); }, note);
     };
+    const fontButton = (role) => {
+      const name = el('span', {}, fontLabel(role));
+      return el('button', { class: 'input font-button', type: 'button', onclick: () => openFontDialog(role, { onChange: refreshFontButtons }) }, name, icon(ICONS.chevron, 14));
+    };
+    /** The dialog can change any of the three, whichever button opened it. */
+    const refreshFontButtons = () => [...page.querySelectorAll('.font-button > span')].forEach((node, index) => { node.textContent = fontLabel(['latin', 'hangul', 'visual'][index]); });
     const show = (key, label) => check(t(label), pref(key, true) !== false, (value) => setShown(key, value));
 
     const pages = {
@@ -1727,7 +1736,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
               .map(([id, name]) => el('option', { value: id, selected: id === pref('editorTheme', 'default') }, name));
             return label ? el('optgroup', { label }, options) : options;
           }))),
-        row(t('editorFont'), select(EDITOR_FONTS.map(([id, name]) => [id, name || t('editorFontDefault')]), pref('editorFont', 'default'), (value) => { writeSetting('texdesk.editorFont', value); applyTheme(); editor.measure(); })),
+        ...['latin', 'hangul', 'visual'].map((role) => row(t({ latin: 'fontLatin', hangul: 'fontHangul', visual: 'fontVisual' }[role]), fontButton(role))),
         row(t('fontSize'), select(['11', '12', '13', '14', '15', '16', '18', '20', '24'].map((size) => [size, size]), String(pref('fontSize', 14)), (value) => { writeSetting('texdesk.fontSize', Number(value)); applyTheme(); editor.measure(); })),
         row(t('lineHeight'), select([['1.4', t('lineCompact')], ['1.6', t('lineNormal')], ['1.9', t('lineWide')]], String(pref('lineHeight', '1.6')), (value) => { writeSetting('texdesk.lineHeight', value); applyTheme(); editor.measure(); })),
         show('toolbar', 'showToolbar'), show('fileTabs', 'showTabs'), show('breadcrumbs', 'showBreadcrumbs'),
@@ -1853,6 +1862,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     { id: 'toolbar', label: t('showToolbar'), hidden: readOnly, checked: () => pref('toolbar', true) !== false, run: toggle('toolbar', true, () => applyShown()) },
     { id: 'fileTabs', label: t('showTabs'), checked: () => pref('fileTabs', true) !== false, run: toggle('fileTabs', true, () => applyShown()) },
     { id: 'breadcrumbs', label: t('showBreadcrumbs'), checked: () => pref('breadcrumbs', true) !== false, run: toggle('breadcrumbs', true, () => applyShown()) },
+    { id: 'fonts', label: `${t('fonts')}…`, run: () => openFontDialog() },
     { id: 'wordWrap', label: t('wordWrap'), checked: () => pref('wrap', true) !== false, run: toggle('wrap', true, () => editor.setOption('wrap', pref('wrap', true) !== false)) },
     { id: 'showInPdf', label: t('showInPdf'), keys: 'Ctrl+Alt+J', icon: ICONS.arrowRight, enabled: hasText, run: () => showInPdf() },
     { id: 'showInSource', label: t('showInSource'), keys: 'Ctrl+Alt+K', icon: ICONS.arrowLeft, enabled: () => pdf.hasDocument, run: () => showInSource() },
@@ -1884,7 +1894,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
     { title: t('menuEdit'), items: ['undo', 'redo', '-', 'selectAll', 'find', 'projectSearch', 'gotoLine', '-', 'toggleComment', 'upperCase', 'lowerCase', '-', 'foldAll', 'unfoldAll'] },
     { title: t('menuInsert'), items: ['mathInline', 'mathDisplay', 'mathNumbered', 'symbols', '-', 'figure', 'table', '-', 'cite', 'crossref', 'link', 'footnote', '-', 'comment'] },
     { title: t('menuFormat'), items: ['bold', 'italic', 'underline', 'monospace', 'smallCaps', '-', 'heading-none', 'heading-section', 'heading-subsection', 'heading-subsubsection', 'heading-paragraph', '-', 'bullets', 'numbers'] },
-    { title: t('menuView'), items: ['layoutSplit', 'layoutEditor', 'layoutPdf', 'focusMode', '-', 'toggleVisual', 'files', 'review', 'chat', 'ai', '-', 'toolbar', 'fileTabs', 'breadcrumbs', 'wordWrap', '-', 'showInPdf', 'showInSource', '-', 'pdfInvert', 'present', 'layoutPdfTab'] },
+    { title: t('menuView'), items: ['layoutSplit', 'layoutEditor', 'layoutPdf', 'focusMode', '-', 'toggleVisual', 'files', 'review', 'chat', 'ai', '-', 'toolbar', 'fileTabs', 'breadcrumbs', 'wordWrap', 'fonts', '-', 'showInPdf', 'showInSource', '-', 'pdfInvert', 'present', 'layoutPdfTab'] },
     { title: t('menuCompile'), items: ['compile', 'stopCompile', '-', 'autoCompile', 'draftMode', 'stopOnError', '-', 'cleanCompile', 'log'] },
     { title: t('menuHelp'), items: ['palette', 'shortcuts', '-', 'helpReadme', 'helpLatex'] },
   ].filter((menu) => menu.items.some((id) => commands.get(id) && !commands.get(id).hidden))));
@@ -2007,6 +2017,7 @@ export function mountWorkspace(root, { project, user, onHome, onLogout, describe
   return {
     destroy() {
       closed = true;
+      stopFontWatch();
       if (live) live.destroy();
       if (chat) chat.destroy();
       pdf.destroy();

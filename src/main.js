@@ -9,6 +9,7 @@ import { copyProject } from './copyproject.js';
 import { t } from './i18n.js';
 import { Project, starterFiles } from './project.js';
 import { clearLastPdfs } from './store.js';
+import { applyFonts } from './fonts.js';
 import { applyTheme } from './theme.js';
 import { confirmDialog, popupMenu, promptDialog, toast } from './ui.js';
 import { ICONS, clear, el, encodeUtf8, icon } from './util.js';
@@ -22,6 +23,7 @@ let renderId = 0;
 const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 applyTheme();
+applyFonts();
 window.addEventListener('hashchange', () => render());
 render();
 
